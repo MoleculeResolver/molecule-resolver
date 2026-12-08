@@ -159,6 +159,7 @@ def get_molecule_from_ChEBI(
 
 class ChEBIServiceAdapter(ModeDrivenAdapter):
     name = "chebi"
+    supported_modes = ("name", "cas", "formula", "smiles", "inchi", "inchikey")
     fetch_method_name = "get_molecule_from_ChEBI"
 
     def _build_result(self, cmp, mode: str) -> ServiceSearchResult:

@@ -533,6 +533,8 @@ def get_molecules_from_CompTox_batchmode(
 
 class CompToxServiceAdapter(ModeDrivenAdapter):
     name = "comptox"
+    supported_modes = ("name", "cas", "inchikey")
+    batch_method_name = "get_molecules_from_CompTox_batchmode"
     fetch_method_name = "get_molecule_from_CompTox"
 
     def _build_result(self, cmp, mode: str) -> ServiceSearchResult:

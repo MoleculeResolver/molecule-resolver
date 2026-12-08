@@ -805,6 +805,8 @@ def get_molecule_from_pubchem(
 
 class PubChemServiceAdapter(ServiceAdapter):
     name = "pubchem"
+    supported_modes = ("name", "cas", "smiles", "formula", "inchi", "inchikey", "cid")
+    batch_method_name = "get_molecules_from_pubchem_batchmode"
 
     def resolve_one(
         self,

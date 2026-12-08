@@ -253,6 +253,7 @@ def get_molecule_from_CIR(
 
 class CIRServiceAdapter(ServiceAdapter):
     name = "cir"
+    supported_modes = ("formula", "name", "cas", "smiles", "inchi", "inchikey")
 
     def resolve_one(
         self,

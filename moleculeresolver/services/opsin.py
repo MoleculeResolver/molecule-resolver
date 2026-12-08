@@ -325,6 +325,15 @@ def get_molecule_from_OPSIN_batchmode(
 
 class OPSINServiceAdapter(ServiceAdapter):
     name = "opsin"
+    supported_modes = ("name",)
+    batch_method_name = "get_molecule_from_OPSIN_batchmode"
+
+    def supports_batch(self, resolver) -> bool:
+        # batch mode runs the OPSIN jar locally and therefore needs Java
+        return bool(resolver._java_path)
+
+    def fetch_batch(self, resolver, identifiers: list[str], mode: str):
+        return resolver.get_molecule_from_OPSIN_batchmode(identifiers, True)
 
     def resolve_one(
         self,

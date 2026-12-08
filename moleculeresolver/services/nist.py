@@ -218,6 +218,7 @@ def get_molecule_from_NIST(
 
 class NISTServiceAdapter(ModeDrivenAdapter):
     name = "nist"
+    supported_modes = ("formula", "name", "cas", "smiles")
     fetch_method_name = "get_molecule_from_NIST"
 
     def _build_result(self, cmp, mode: str) -> ServiceSearchResult:

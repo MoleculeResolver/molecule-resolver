@@ -314,33 +314,21 @@ class MoleculeResolver(HttpMixin, MoleculeCacheMixin, ValidationMixin, Identifie
             show_warning_if_non_unique_structure_was_found
         )
 
-        self._available_services_with_batch_capabilities = [
-            "srs",
-            "comptox",
-            "pubchem",
-            "cts",
-        ]
         self._message_slugs_shown = []
         self._session = None
         self._session_CompTox = None
         self._java_path = self.get_java_path()
-        if self._java_path:
-            self._available_services_with_batch_capabilities.insert(0, "opsin")
         self._OPSIN_tempfolder = None
-        self.supported_modes_by_services = {
-            "cas_registry": ["name", "smiles", "inchi", "cas"],
-            "chebi": ["name", "cas", "formula", "smiles", "inchi", "inchikey"],
-            "chembl": ["name", "smiles", "inchikey"],
-            "chemeo": ["name", "cas", "smiles", "inchi", "inchikey"],
-            "cir": ["formula", "name", "cas", "smiles", "inchi", "inchikey"],
-            "comptox": ["name", "cas", "inchikey"],
-            # CTS-Lite receives the identifier type explicitly; see docs/cts.md.
-            "cts": ["smiles", "inchi", "inchikey", "formula", "cid", "name", "cas"],
-            "nist": ["formula", "name", "cas", "smiles"],
-            "opsin": ["name"],
-            "pubchem": ["name", "cas", "smiles", "formula", "inchi", "inchikey", "cid"],
-            "srs": ["name", "cas"],
-        }
+
+        # every service describes its modes and batch capability on its adapter
+        self._service_adapters = ServiceAdapterRegistry()
+        self._register_default_service_adapters()
+        self.supported_modes_by_services = (
+            self._service_adapters.supported_modes_by_service()
+        )
+        self._available_services_with_batch_capabilities = (
+            self._service_adapters.batch_capable(self)
+        )
         self._available_services = sorted(list(self.supported_modes_by_services.keys()))
         self.supported_modes = []
         self.supported_services_by_mode = {}
@@ -356,9 +344,6 @@ class MoleculeResolver(HttpMixin, MoleculeCacheMixin, ValidationMixin, Identifie
             for k in sorted(self.supported_services_by_mode)
         }
         self.supported_modes = sorted(list(set(self.supported_modes)))
-        self._service_adapters = ServiceAdapterRegistry()
-        self._register_default_service_adapters()
-
         self.CAS_regex_with_groups = regex.compile(r"^(\d{2,7})-(\d{2})-(\d)$")
         self.CAS_regex = r"(\d{2,7}-\d{2}-\d)"
         self.empirical_formula_regex_compiled = regex.compile(
@@ -1235,34 +1220,9 @@ class MoleculeResolver(HttpMixin, MoleculeCacheMixin, ValidationMixin, Identifie
                     identifier_indices_chunk = [val[1] for val in chunk]
                     identifier_chunk = [val[0] for val in chunk]
 
-                    if service == "pubchem":
-                        results_for_this_chunk = (
-                            self.get_molecules_from_pubchem_batchmode(
-                                identifier_chunk, mode
-                            )
-                        )
-                    elif service == "srs":
-                        results_for_this_chunk = self.get_molecules_from_SRS_batchmode(
-                            identifier_chunk, mode
-                        )
-                    elif service == "comptox":
-                        results_for_this_chunk = (
-                            self.get_molecules_from_CompTox_batchmode(
-                                identifier_chunk, mode
-                            )
-                        )
-                    elif service == "cts":
-                        results_for_this_chunk = self.get_molecules_from_CTS_batchmode(
-                            identifier_chunk, mode
-                        )
-                    elif service == "opsin":
-                        results_for_this_chunk = self.get_molecule_from_OPSIN_batchmode(
-                            identifier_chunk, True
-                        )
-                    else:
-                        raise NotImplementedError(
-                            "The batch functionality for this service is either not implemented or the service does not support batch searches."
-                        )
+                    results_for_this_chunk = self._service_adapters.get(
+                        service
+                    ).fetch_batch(self, identifier_chunk, mode)
 
                     for index, result in zip(
                         identifier_indices_chunk, results_for_this_chunk, strict=True

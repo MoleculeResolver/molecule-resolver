@@ -23,9 +23,32 @@ class ServiceSearchResult:
 
 
 class ServiceAdapter(ABC):
-    """Contract for a resolver service adapter."""
+    """Contract for a resolver service adapter.
+
+    Class attributes describe the service and are collected by
+    ``ServiceAdapterRegistry`` into ``MoleculeResolver.supported_modes_by_services``
+    and ``MoleculeResolver._available_services_with_batch_capabilities``.
+    """
 
     name: str
+    supported_modes: tuple[str, ...] = ()
+    # name of the MoleculeResolver method answering a list of identifiers at once
+    batch_method_name: Optional[str] = None
+
+    def supports_batch(self, resolver: "MoleculeResolver") -> bool:
+        """Whether this service can be queried in batch mode."""
+        return self.batch_method_name is not None
+
+    def fetch_batch(
+        self, resolver: "MoleculeResolver", identifiers: list[str], mode: str
+    ) -> list:
+        """Query a chunk of identifiers of one mode in batch mode."""
+        if not self.supports_batch(resolver):
+            raise NotImplementedError(
+                "The batch functionality for this service is either not implemented or the service does not support batch searches."
+            )
+        # looked up on the resolver so instance-level overrides are respected
+        return getattr(resolver, self.batch_method_name)(identifiers, mode)
 
     def resolve(
         self,

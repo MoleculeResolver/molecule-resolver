@@ -135,6 +135,7 @@ def get_molecule_from_ChEMBL(
 
 class ChEMBLServiceAdapter(ModeDrivenAdapter):
     name = "chembl"
+    supported_modes = ("name", "smiles", "inchikey")
     fetch_method_name = "get_molecule_from_ChEMBL"
 
     def _build_result(self, cmp, mode: str) -> ServiceSearchResult:

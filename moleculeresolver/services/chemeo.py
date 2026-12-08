@@ -189,6 +189,7 @@ def get_molecule_from_Chemeo(
 
 class ChemeoServiceAdapter(ModeDrivenAdapter):
     name = "chemeo"
+    supported_modes = ("name", "cas", "smiles", "inchi", "inchikey")
     fetch_method_name = "get_molecule_from_Chemeo"
 
     def _build_result(self, cmp, mode: str) -> ServiceSearchResult:

@@ -257,6 +257,9 @@ def get_molecules_from_CTS_batchmode(
 
 class CTSServiceAdapter(ModeDrivenAdapter):
     name = "cts"
+    # CTS-Lite receives the identifier type explicitly; see docs/cts.md.
+    supported_modes = ("smiles", "inchi", "inchikey", "formula", "cid", "name", "cas")
+    batch_method_name = "get_molecules_from_CTS_batchmode"
     fetch_method_name = "get_molecule_from_CTS"
 
     def _build_result(self, cmp, mode: str) -> ServiceSearchResult:

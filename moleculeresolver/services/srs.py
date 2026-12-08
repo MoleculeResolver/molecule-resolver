@@ -490,6 +490,8 @@ def get_molecule_from_SRS(
 
 class SRSServiceAdapter(ModeDrivenAdapter):
     name = "srs"
+    supported_modes = ("name", "cas")
+    batch_method_name = "get_molecules_from_SRS_batchmode"
     fetch_method_name = "get_molecule_from_SRS"
 
     def _build_result(self, cmp, mode: str) -> ServiceSearchResult:

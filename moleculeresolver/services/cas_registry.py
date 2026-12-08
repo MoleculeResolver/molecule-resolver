@@ -223,6 +223,7 @@ def get_molecule_from_CAS_registry(
 
 class CASRegistryServiceAdapter(ModeDrivenAdapter):
     name = "cas_registry"
+    supported_modes = ("name", "smiles", "inchi", "cas")
     fetch_method_name = "get_molecule_from_CAS_registry"
 
     def _build_result(self, cmp, mode: str) -> ServiceSearchResult:
