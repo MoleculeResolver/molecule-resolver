@@ -239,6 +239,7 @@ class TestServices:
         ("chemeo", "get_molecule_from_Chemeo", {"mode": "name"}),
         ("cas_registry", "get_molecule_from_CAS_registry", {"mode": "name"}),
         ("chebi", "get_molecule_from_ChEBI", {"mode": "name"}),
+        ("chembl", "get_molecule_from_ChEMBL", {"mode": "name"}),
         ("cir", "get_molecule_from_CIR", {"mode": "name"}),
         ("nist", "get_molecule_from_NIST", {"mode": "name"}),
         ("srs", "get_molecule_from_SRS", {"mode": "name"}),
@@ -405,12 +406,13 @@ def test_consensus_vs_legacy_mode_comparison(monkeypatch):
         lambda molecules, *_: {"CCO": molecules},
     )
 
-    legacy_result = mr.find_single_molecule_crosschecked(
-        identifiers=["ethanol"],
-        modes=["name"],
-        services_to_use=["svc1", "svc2"],
-        resolution_mode="legacy",
-    )
+    with pytest.warns(DeprecationWarning, match="legacy"):
+        legacy_result = mr.find_single_molecule_crosschecked(
+            identifiers=["ethanol"],
+            modes=["name"],
+            services_to_use=["svc1", "svc2"],
+            resolution_mode="legacy",
+        )
     consensus_result = mr.find_single_molecule_crosschecked(
         identifiers=["ethanol"],
         modes=["name"],

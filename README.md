@@ -36,13 +36,14 @@ The MoleculeResolver does not offer all options/configurations for each service 
 |-------------------------------------------------------------------------|------|-----|---------|--------|-------|----------|-----|--------------------|------------------------------------------------------------------------------|
 | [cas_registry](https://commonchemistry.cas.org/)                        | ✅   | ✅  | ❌      | ✅     | ✅    | ❌       | ❌  | ❌                 |  |
 | [chebi](https://www.ebi.ac.uk/chebi/)                                   | ✅   | ✅  | ✅      | ✅     | ✅    | ✅       | ❌  | ❌                 |                               |
+| [chembl](https://www.ebi.ac.uk/chembl/)                                 | ✅   | ❌  | ❌      | ✅     | ❌    | ✅       | ❌  | ❌                 | exact name/synonym match only; CAS only returned when listed as a synonym |
 | [chemeo](https://www.chemeo.com/)                                       | ✅   | ✅  | ❌      | ✅     | ✅    | ✅       | ❌  | ❌                 |                                                        |
 | [cir](https://cactus.nci.nih.gov/chemical/structure)                    | ✅   | ✅  | ✅      | ✅     | ✅    | ✅       | ❌  | ❌                 | - [CIRpy](https://github.com/mcs07/CIRpy "wrapper for the CIR. FYI, CIR uses OPSIN under the hood, unless specified otherwise.")                                      |
 | [comptox](https://comptox.epa.gov/dashboard)                            | ✅   | ✅  | ❌      | ❌     | ❌    | ✅       | ❌  | ✅                 |                                                         |
 | [cts](https://cts-lite.metabolomics.us/)                                | ✅   | ✅  | ✅      | ✅     | ✅    | ✅       | ✅  | ✅                 | - uses explicit identifier types, see [docs/cts.md](docs/cts.md) |
-| [nist](https://webbook.nist.gov/chemistry/)                             | ✅   | ✅  | ✅      | ✅     | ❌    | ❌       | ❌  | ❌                 | - [NistChemPy](https://github.com/IvanChernyshov/NistChemPy "unofficial wrapper for search and data extraction of the NIST Webbook.")                                                       |
+| [nist](https://webbook.nist.gov/chemistry/)                             | ✅   | ✅  | ✅      | ✅     | ✅    | ❌       | ❌  | ❌                 | - [NistChemPy](https://github.com/IvanChernyshov/NistChemPy "unofficial wrapper for search and data extraction of the NIST Webbook.")                                                       |
 | [opsin](https://opsin.ch.cam.ac.uk/)                                    | ✅   | ❌  | ❌      | ❌     | ❌    | ❌       | ❌  | ✅                 | - [py2opsin](https://github.com/JacksonBurns/py2opsin "lightweight OPSIN wrapper only depending on having Java installed.") <br> - [pyopsin](https://github.com/Dingyun-Huang/pyopsin "lightweight OPSIN wrapper depending on having Java installed + additional dependencies.")           |
-| [pubchem](https://pubchem.ncbi.nlm.nih.gov/)</li></ul>                           | ✅   | ✅  | ✅      | ✅     | ✅    | ✅       | ✅  | ✅                 | - [PubChemPy](https://github.com/mcs07/PubChemPy "wrapper for the pubchem PUG API")                              |
+| [pubchem](https://pubchem.ncbi.nlm.nih.gov/)                            | ✅   | ✅  | ✅      | ✅     | ✅    | ✅       | ✅  | ✅                 | - [PubChemPy](https://github.com/mcs07/PubChemPy "wrapper for the pubchem PUG API")                              |
 | [srs](https://cdxapps.epa.gov/oms-substance-registry-services/search)   | ✅   | ✅  | ❌      | ❌     | ❌    | ❌       | ❌  | ✅                 |                                                         |
 
 ChemSpider was not used as it is already included in CIR [[1]](https://matt-swain.com/blog/2012-03-20-cirpy-python-nci-chemical-identifier-resolver) [[2]](https://cactus.nci.nih.gov/blog/?p=1456) [[3]](https://github.com/mcs07/ChemSpiPy). ChemIDplus and the Drug Information Portal were retired in 2022 [[4]](https://www.nlm.nih.gov/pubs/techbull/ja22/ja22_pubchem.html).
@@ -107,9 +108,16 @@ print(f"Molecules not found: {not_found_molecules}")
 
 The `MoleculeResolver` class allows users to configure various options like:
 
-- **API Keys**: Set API keys for accessing different molecular databases. Currently only chemeo needs one.
+- **API Keys**: Set API keys for accessing different molecular databases. Currently chemeo and cas_registry need one; without a key they warn once and return no results.
+- **Resolution Mode**: `resolution_mode="consensus"` (default) picks the structure supported by the most services and breaks ties with a weighted score; `"strict_isomer"` additionally requires an OPSIN name match that confirms the stereochemistry. `"legacy"` is deprecated and means `"consensus"`. See [docs/scoring.md](docs/scoring.md).
 - **Standardization Options**: Choose how to handle molecular standardization (e.g., normalizing functional groups, disconnecting metals, handling isomers, etc.).
 - **Differentiation Settings**: Options for distinguishing between isomers, tautomers, and isotopes.
+
+## 💾 Caching and Failed Requests
+
+Every answer of a service is stored in a local SQLite cache (`molecule_cache_db_path`), including "not found", so the same query is not sent twice. Names are matched case-insensitively; formulas, SMILES and InChI are case-sensitive.
+
+A request that fails (timeouts, server errors after all retries) is not treated as "not found": the result is not cached, a warning names the service and the query, and it is tried again next time. Calling a service's batch method directly raises `moleculeresolver.ServiceRequestError` in that case.
 
 ## ⚠️ Warning
 
