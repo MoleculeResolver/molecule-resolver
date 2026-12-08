@@ -485,3 +485,17 @@ def test_failed_batch_is_not_cached_and_gives_no_results(mr):
         )
     assert results["name"] == [None, None]
     assert mr.molecule_cache.exists(["cts"] * 2, ["name"] * 2, ["ethanol", "water"]) == [False, False]
+
+
+@pytest.mark.parametrize(
+    "service, call",
+    [
+        ("chemeo", lambda mr: mr.get_molecule_from_Chemeo("ethanol", "name")),
+        ("cas_registry", lambda mr: mr.get_molecule_from_CAS_registry("ethanol", "name")),
+    ],
+)
+def test_missing_API_key_is_not_cached_as_not_found(tmp_path, service, call):
+    with MoleculeResolver(molecule_cache_db_path=str(tmp_path / "cache.db")) as resolver:
+        with pytest.warns(UserWarning, match="API token"):
+            assert call(resolver) is None
+        assert not resolver.molecule_cache.exists(service, "name", "ethanol")

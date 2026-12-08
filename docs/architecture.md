@@ -8,6 +8,7 @@ moleculeresolver/
   moleculeresolver.py   MoleculeResolver: __init__, context manager, find_single_molecule*,
                         consensus/evidence selection; binds the mixins and service functions
   options.py            SearchStrategy, ResolutionMode, _MATCH_COLLECTOR
+  errors.py             TransientServiceError, ServiceRequestError
   http.py               HttpMixin: session setup, _resilient_request; CustomHttpAdapter
   cache_lookup.py       MoleculeCacheMixin: query_molecule_cache(_batchmode)
   validation.py         ValidationMixin: _check_parameters and identifier/mode flattening
@@ -47,6 +48,22 @@ The module's adapter describes the service:
 `ServiceAdapterRegistry` builds `supported_modes_by_services` and
 `_available_services_with_batch_capabilities` from the registered adapters, and batch
 queries go through `adapter.fetch_batch`.
+
+### Failed requests and the cache
+
+`_resilient_request` returns `None` only for one of the request's
+`rejected_status_codes` (a legitimate "not found", usually 404). When its retries
+are used up it raises `ServiceRequestError` (a `TransientServiceError`); connection
+errors and `offline_status_codes` still raise `requests.exceptions.ConnectionError`.
+
+Service functions do their requests inside `query_molecule_cache`. A
+`TransientServiceError` raised there is swallowed with a warning and nothing is
+saved, so the query is repeated next time; an empty result is saved as "not found".
+Filter by `required_formula`, `required_charge` and `required_structure_type` only
+after the cache (in `filter_and_combine_molecules`), never before saving, or a lookup
+with other requirements later will find the cached "not found". In batch mode the
+error propagates out of `query_molecule_cache_batchmode` without saving, and
+`get_molecules_using_batchmode_from` gives `None` for that batch.
 
 ### Adding a service
 

@@ -41,13 +41,18 @@ class MoleculeCacheMixin:
             - list[Molecule]: The list of molecules found in the cache (empty if not found).
 
         Raises:
-            Exception: Any exceptions raised by the underlying cache operations.
+            Exception: Any exceptions raised by the underlying cache operations or the
+                body, except TransientServiceError.
 
         Notes:
-            - Uses a context manager to ensure proper handling of cache operations.
-            - Handles special cases for CTS and CIR services when they are down.
-            - New molecules are saved to the cache after the context is exited, unless
-              specific conditions prevent saving (e.g., service is down).
+            - New molecules are saved to the cache after the context is exited. An
+              empty list is saved as "not found", so the service is not asked again.
+            - If the body raises TransientServiceError (e.g. ServiceRequestError from a
+              failed request), nothing is saved, a warning is issued and the exception
+              is swallowed: the molecules list is empty and the query is repeated next
+              time instead of being cached as "not found".
+            - Nothing is saved for CTS and CIR once they were found to be down.
+            - Names are matched case-insensitively (ASCII letters, as SQLite NOCASE).
         """
         molecules = self.molecule_cache.search(service, identifier_mode, identifier)
         entry_available = molecules is not None
@@ -115,6 +120,13 @@ class MoleculeCacheMixin:
             identifiers (list[str]): The list of identifiers to search for.
 
             save_not_found (Optional[bool]): Whether to save entries for identifiers not found. Defaults to True.
+
+        Notes:
+            - An identifier asked for several times is saved once; in name mode this
+              includes spellings that differ only in case.
+            - If the body raises, nothing is saved and the exception propagates
+              (``get_molecules_using_batchmode_from`` turns a TransientServiceError into
+              None results for the batch).
 
         Returns:
             tuple[list[str], list[int], Optional[list[Optional[list[Molecule]]]]]: A tuple containing:

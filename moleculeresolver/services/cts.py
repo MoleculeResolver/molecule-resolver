@@ -218,6 +218,8 @@ def get_molecules_from_CTS_batchmode(
     Raises:
         TypeError: If any of the identifiers is not a string.
         ValueError: If the input parameters fail validation in the _check_parameters method.
+        ServiceRequestError: If a request to the service fails after its retries;
+            nothing is cached then.
 
     Example:
         >>> resolver = MoleculeResolver()

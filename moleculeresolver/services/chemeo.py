@@ -69,26 +69,27 @@ def get_molecule_from_Chemeo(
         services="chemeo",
     )
 
+    # checked before the cache: a missing key must not be cached as "not found"
+    valid_token_found = isinstance(
+        resolver.available_service_API_keys["chemeo"], str
+    ) and resolver.chemeo_API_token_regex_compiled.match(
+        resolver.available_service_API_keys["chemeo"]
+    )
+
+    if not valid_token_found:
+        if "chemeo_API_token_missing" not in resolver._message_slugs_shown:
+            resolver._message_slugs_shown.append("chemeo_API_token_missing")
+            warnings.warn(
+                "chemeo requires a valid API token to allow search. After registering please insert the token in the corresponding variable when initializing the class instance."
+            )
+
+        return None
+
     with resolver.query_molecule_cache("chemeo", mode, identifier) as (
         entry_available,
         molecules,
     ):
         if not entry_available:
-            valid_token_found = isinstance(
-                resolver.available_service_API_keys["chemeo"], str
-            ) and resolver.chemeo_API_token_regex_compiled.match(
-                resolver.available_service_API_keys["chemeo"]
-            )
-
-            if not valid_token_found:
-                if "chemeo_API_token_missing" not in resolver._message_slugs_shown:
-                    resolver._message_slugs_shown.append("chemeo_API_token_missing")
-                    warnings.warn(
-                        "chemeo requires a valid API token to allow search. After registering please insert the token in the corresponding variable when initializing the class instance."
-                    )
-
-                return None
-
             CHEMEO_URL = "https://www.chemeo.com/api/v1/"
             API_bearer_headers = {}
             API_bearer_headers["Accept"] = "application/json"

@@ -319,3 +319,4 @@ def test_cache_is_case_sensitive_for_formulas_and_SMILES(mr):
     _save(cache, "c1ccccc1", "c1ccccc1", mode="smiles")
     assert cache.search("pubchem", "formula", "Co") is None
     assert cache.search("pubchem", "smiles", "C1CCCCC1") is None
+

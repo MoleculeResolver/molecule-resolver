@@ -10,7 +10,7 @@ import time
 from typing import Optional
 import urllib.parse
 import warnings
-import xmltodict
+from xml.etree import ElementTree
 from moleculeresolver.molecule import Molecule
 from moleculeresolver.services.base import ServiceAdapter, ServiceSearchResult
 
@@ -79,19 +79,14 @@ def _get_info_from_CIR(
         if not response_text:
             return None
 
-        root = xmltodict.parse(response_text)
+        root = ElementTree.fromstring(response_text)
         response_values = []
         # one <data> block per CIR resolver that understood the identifier
-        data_blocks = root["request"].get("data") or []
-        if isinstance(data_blocks, dict):
-            data_blocks = [data_blocks]
+        data_blocks = root.findall("data")
         for data_block in data_blocks:
-            items = data_block["item"]
-            if isinstance(items, dict):
-                items = [items]
-            for item in items:
-                value = item["#text"].strip()
-                if value not in response_values:
+            for item in data_block.findall("item"):
+                value = (item.text or "").strip()
+                if value and value not in response_values:
                     response_values.append(value)
 
         if response_values:

@@ -73,31 +73,32 @@ def get_molecule_from_CAS_registry(
         services="cas_registry",
     )
 
+    # checked before the cache: a missing key must not be cached as "not found"
+    valid_token_found = isinstance(
+        resolver.available_service_API_keys["cas_registry"], str
+    ) and resolver.cas_registry_API_token_regex_compiled.match(
+        resolver.available_service_API_keys["cas_registry"]
+    )
+
+    if not valid_token_found:
+        if (
+            "cas_registry_API_token_missing"
+            not in resolver._message_slugs_shown
+        ):
+            resolver._message_slugs_shown.append(
+                "cas_registry_API_token_missing"
+            )
+            warnings.warn(
+                "cas_registry requires a valid API token to allow search. After registering please insert the token in the corresponding variable when initializing the class instance."
+            )
+
+        return None
+
     with resolver.query_molecule_cache("cas_registry", mode, identifier) as (
         entry_available,
         molecules,
     ):
         if not entry_available:
-            valid_token_found = isinstance(
-                resolver.available_service_API_keys["cas_registry"], str
-            ) and resolver.cas_registry_API_token_regex_compiled.match(
-                resolver.available_service_API_keys["cas_registry"]
-            )
-
-            if not valid_token_found:
-                if (
-                    "cas_registry_API_token_missing"
-                    not in resolver._message_slugs_shown
-                ):
-                    resolver._message_slugs_shown.append(
-                        "cas_registry_API_token_missing"
-                    )
-                    warnings.warn(
-                        "cas_registry requires a valid API token to allow search. After registering please insert the token in the corresponding variable when initializing the class instance."
-                    )
-
-                return None
-
             # API keys are only accepted on the direct-api endpoint and only
             # together with the x-origin header.
             CAS_URL = "https://commonchemistry.cas.org/direct-api/"

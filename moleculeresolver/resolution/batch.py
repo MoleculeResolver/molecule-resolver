@@ -43,6 +43,8 @@ class BatchMixin:
 
         Notes:
             - Checks if the service supports batch capabilities.
+            - A batch whose request fails (TransientServiceError, e.g. ServiceRequestError)
+              gives None for its identifiers, is not cached and raises a warning.
             - Groups identifiers by mode for efficient batch processing.
             - Uses different batch retrieval functions based on the service.
             - Supports services like PubChem, SRS, CompTox, CTS and OPSIN.

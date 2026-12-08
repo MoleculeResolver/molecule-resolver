@@ -165,13 +165,14 @@ def get_molecule_from_OPSIN(
 
     Notes:
         - Checks the molecule cache before querying OPSIN.
-        - Uses a resilient request method to handle potential network issues.
-        - The SMILES string returned by OPSIN is checked against the required parameters.
-        - If the SMILES check fails, it attempts to convert the InChI to SMILES.
-        - Standardizes the SMILES string before creating the Molecule object.
-        - Any warnings from OPSIN are included in the Molecule's additional_information.
-        - The result is filtered and combined with other results before being returned.
-        - If no valid molecule is found, the method returns None.
+        - Uses OPSIN's SMILES, or the SMILES from its InChI if that is not valid.
+        - Results with warnings are cached too (with the warnings in
+          additional_information) and dropped afterwards unless allow_warnings is True,
+          so the cache does not depend on allow_warnings.
+        - The required formula, charge and structure type are applied after the cache.
+        - If the web service fails, the offline OPSIN is used when Java is available;
+          otherwise nothing is cached and None is returned with a warning.
+        - Names OPSIN cannot parse are cached as "not found".
     """
     SMILES = None
     additional_information = ""

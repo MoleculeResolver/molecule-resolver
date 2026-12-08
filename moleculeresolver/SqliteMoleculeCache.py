@@ -629,6 +629,16 @@ class SqliteMoleculeCache:
                 - If multiple searches are performed, returns a list of results, where each result
                   is either None or a list of Molecule objects.
 
+            None means the query was never saved; an empty list means it was saved as
+            "not found".
+
+        Notes:
+            Names are matched case-insensitively (ASCII letters only, SQLite NOCASE);
+            all other identifier modes are case-sensitive. If a cache written by an older
+            version holds the name in several spellings, only one spelling's molecules
+            are returned: one with a structure, preferring the exact spelling, then the
+            one saved first.
+
         Note:
             This method internally calls the _search method to perform the actual search operation.
         """

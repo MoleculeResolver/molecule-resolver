@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-08
+
+### Removed
+
+- The `xmltodict` dependency: CIR responses are parsed with the standard library.
+
+### Dependencies
+
+- Raised the minimum versions of `requests` to 2.32.4 (CVE-2024-47081) and `urllib3`
+  to 2.6.0 (CVE-2025-66418, CVE-2025-66471), and of `openpyxl` to 3.1.5.
+
 ### Added
 
 - ChEMBL as a service (`chembl`): `get_molecule_from_ChEMBL` resolves names (exact
@@ -62,6 +73,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `FileNotFoundError` for names it cannot parse when Java is missing and stored a
   tuple as `additional_information` after the offline fallback.
 - ChEBI searched for ethanol whatever SMILES was given.
+- Chemeo and CAS registry without an API key cached every query as "not found", so
+  results stayed missing after a key was added. The key is now checked before the
+  cache.
 - Chemistry: `try_disconnect_more_metals` produced wrong charges and disconnected
   metals with unmatched neighbours; `convert_zwitterion_to_sulfynil` converted
   every S=O of a sulfur; `standardize_mol` ignored `fix_rdkit_normalization_exceptions`
@@ -384,7 +398,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.1] - 2024-10-25
 
-[Unreleased]: https://github.com/MoleculeResolver/molecule-resolver/compare/0.8.0...HEAD
+[Unreleased]: https://github.com/MoleculeResolver/molecule-resolver/compare/1.0.0...HEAD
+[1.0.0]: https://github.com/MoleculeResolver/molecule-resolver/compare/0.8.0...1.0.0
 [0.8.0]: https://github.com/MoleculeResolver/molecule-resolver/compare/0.7.0...0.8.0
 [0.7.0]: https://github.com/MoleculeResolver/molecule-resolver/compare/0.6.0...0.7.0
 [0.6.0]: https://github.com/MoleculeResolver/molecule-resolver/compare/0.5.4...0.6.0
