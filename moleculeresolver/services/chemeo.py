@@ -4,9 +4,7 @@ Service functions take the MoleculeResolver as first argument and are
 bound to it as methods of the same name.
 """
 
-from functools import cache
 import json
-import requests
 from typing import Optional
 import urllib.parse
 import warnings

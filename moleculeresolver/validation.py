@@ -1,6 +1,6 @@
 """Validation and normalization of user supplied arguments."""
 
-from typing import Optional, Union
+from typing import Union
 from moleculeresolver.options import SearchStrategy, _SEARCH_STRATEGIES
 
 class ValidationMixin:

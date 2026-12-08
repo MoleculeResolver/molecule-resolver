@@ -4,10 +4,8 @@ Service functions take the MoleculeResolver as first argument and are
 bound to it as methods of the same name.
 """
 
-from functools import cache
 import json
 import os
-import requests
 import tempfile
 import time
 from typing import Optional

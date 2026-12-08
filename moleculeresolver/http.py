@@ -1,8 +1,5 @@
 """HTTP session handling and resilient requests."""
 
-import copy
-from functools import cache
-import json
 import requests
 import time
 from typing import Any, Optional, Union

@@ -9,7 +9,6 @@ from contextlib import closing
 from functools import cache
 import gzip
 import json
-import requests
 import time
 from typing import Optional
 import urllib.parse

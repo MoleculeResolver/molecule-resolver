@@ -10,7 +10,7 @@ import json
 import os
 import subprocess
 import tempfile
-from typing import Any, Optional
+from typing import Optional
 import urllib.parse
 import uuid
 import warnings

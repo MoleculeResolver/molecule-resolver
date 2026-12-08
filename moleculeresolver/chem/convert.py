@@ -4,7 +4,6 @@ import copy
 from functools import cache
 import json
 from PIL import ImageFont, ImageDraw
-import time
 from typing import Optional, Union
 from rdkit import Chem
 from rdkit.Chem import Draw

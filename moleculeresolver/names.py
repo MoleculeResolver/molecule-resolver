@@ -1,10 +1,8 @@
 """Cleaning of chemical names, synonyms, CAS lists and HTML snippets."""
 
 import collections
-from contextlib import closing
 from functools import cache
 import html
-import time
 from typing import Optional, Union
 import unicodedata
 import regex

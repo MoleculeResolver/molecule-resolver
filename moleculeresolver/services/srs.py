@@ -5,9 +5,7 @@ bound to it as methods of the same name.
 """
 
 import collections
-from functools import cache
 import json
-import requests
 from typing import Optional
 import urllib.parse
 from moleculeresolver.molecule import Molecule

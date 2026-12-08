@@ -5,7 +5,6 @@ bound to it as methods of the same name.
 """
 
 from functools import cache
-import html
 import requests
 import time
 from typing import Optional

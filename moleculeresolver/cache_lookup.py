@@ -1,8 +1,7 @@
 """Reading from and writing to the molecule cache."""
 
 from contextlib import contextmanager
-from functools import cache
-from typing import Any, Generator, Optional
+from typing import Generator, Optional
 from moleculeresolver.molecule import Molecule
 
 class MoleculeCacheMixin:
