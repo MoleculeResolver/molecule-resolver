@@ -406,12 +406,13 @@ def test_consensus_vs_legacy_mode_comparison(monkeypatch):
         lambda molecules, *_: {"CCO": molecules},
     )
 
-    legacy_result = mr.find_single_molecule_crosschecked(
-        identifiers=["ethanol"],
-        modes=["name"],
-        services_to_use=["svc1", "svc2"],
-        resolution_mode="legacy",
-    )
+    with pytest.warns(DeprecationWarning, match="legacy"):
+        legacy_result = mr.find_single_molecule_crosschecked(
+            identifiers=["ethanol"],
+            modes=["name"],
+            services_to_use=["svc1", "svc2"],
+            resolution_mode="legacy",
+        )
     consensus_result = mr.find_single_molecule_crosschecked(
         identifiers=["ethanol"],
         modes=["name"],

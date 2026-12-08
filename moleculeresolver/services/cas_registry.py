@@ -157,12 +157,7 @@ def get_molecule_from_CAS_registry(
 
                         inchi = details["inchi"]
 
-                        if resolver.check_SMILES(
-                            SMILES,
-                            required_formula,
-                            required_charge,
-                            required_structure_type,
-                        ):
+                        if resolver.check_SMILES(SMILES, None, None, None):
                             molecules.append(
                                 Molecule(
                                     SMILES,
@@ -175,12 +170,7 @@ def get_molecule_from_CAS_registry(
                             )
                         elif inchi != "":
                             SMILES_from_InChI = resolver.InChI_to_SMILES(inchi)
-                            if resolver.check_SMILES(
-                                SMILES_from_InChI,
-                                required_formula,
-                                required_charge,
-                                required_structure_type,
-                            ):
+                            if resolver.check_SMILES(SMILES_from_InChI, None, None, None):
                                 molecules.append(
                                     Molecule(
                                         SMILES_from_InChI,

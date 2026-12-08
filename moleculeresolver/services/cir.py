@@ -81,16 +81,24 @@ def _get_info_from_CIR(
 
         root = xmltodict.parse(response_text)
         response_values = []
-        if "data" in root["request"]:
-            if isinstance(root["request"]["data"]["item"], dict):
-                root["request"]["data"]["item"] = [root["request"]["data"]["item"]]
-
-            response_values = [
-                v["#text"].strip() for v in root["request"]["data"]["item"]
-            ]
+        # one <data> block per CIR resolver that understood the identifier
+        data_blocks = root["request"].get("data") or []
+        if isinstance(data_blocks, dict):
+            data_blocks = [data_blocks]
+        for data_block in data_blocks:
+            items = data_block["item"]
+            if isinstance(items, dict):
+                items = [items]
+            for item in items:
+                value = item["#text"].strip()
+                if value not in response_values:
+                    response_values.append(value)
 
         if response_values:
             if expected_number_of_results is not None:
+                if len(response_values) != expected_number_of_results and len(data_blocks) > 1:
+                    # e.g. "CO" read as SMILES (methanol) and as a name (cobalt): ambiguous
+                    return None
                 if len(response_values) != expected_number_of_results:
                     raise RuntimeError(
                         "More than one iupac_name was found. This was unexpected."

@@ -1,7 +1,7 @@
 """Combining, grouping and filtering molecules returned by services."""
 
 import collections
-from typing import Optional, Union
+from typing import Generator, Optional, Union
 from moleculeresolver.molecule import Molecule
 from moleculeresolver.options import _MATCH_COLLECTOR
 
@@ -9,7 +9,7 @@ from moleculeresolver.options import _MATCH_COLLECTOR
 class CombineMixin:
     """Mixin for MoleculeResolver: combining, grouping and filtering molecules returned by services."""
 
-    def chunker(self, seq: list, size: int) -> set:
+    def chunker(self, seq: list, size: int) -> Generator[list, None, None]:
         """
         Split a sequence into chunks of a specified size.
 
@@ -19,7 +19,7 @@ class CombineMixin:
             size (int): The size of each chunk.
 
         Returns:
-            set: A set containing subsequences (chunks) from the input sequence.
+            Generator[list, None, None]: The consecutive chunks of the input sequence.
 
         Example:
             >>> list(self.chunker([1, 2, 3, 4, 5, 6], 2))
@@ -282,10 +282,9 @@ class CombineMixin:
                 else:
                     key = equal_SMILES
 
-                if old_key:
-                    if key != old_key:
-                        grouped_molecules[key] = grouped_molecules[old_key]
-                        del grouped_molecules[old_key]
+                # equal_SMILES is the SMILES of the matching group (old_key). With
+                # group_also_by_services the key differs only when another service
+                # found the structure, and that service keeps its own group.
 
                 if key not in grouped_molecules:
                     grouped_molecules[key] = []
@@ -313,10 +312,13 @@ class CombineMixin:
                         key = smiles_count[0][0]
                         return {grouped_molecules_SMILES[key]: grouped_molecules[key]}
 
-            grouped_molecules = {
-                grouped_molecules_SMILES[key]: grouped_molecules[key]
-                for key in all_keys
-            }
+            # groups of different services with the same structure are merged here
+            merged_groups = {}
+            for key in dict.fromkeys(all_keys):
+                merged_groups.setdefault(grouped_molecules_SMILES[key], []).extend(
+                    grouped_molecules[key]
+                )
+            grouped_molecules = merged_groups
         else:
             raise ValueError(
                 "This function only takes molecules that were not previously combined from different sources."

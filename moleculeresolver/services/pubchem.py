@@ -12,6 +12,7 @@ import json
 import time
 from typing import Optional
 import urllib.parse
+from xml.sax.saxutils import escape as xml_escape
 import regex
 from rdkit import Chem
 from moleculeresolver.molecule import Molecule
@@ -67,11 +68,13 @@ def get_molecule_for_ion_from_partial_pubchem_search(
         items = resolver.parse_items_from_html(
             search_response_text,
             '<div class="rprt">',
-            [("text", "CID: (\d+)", [1])],
+            [("text", r"CID: (\d+)", [1])],
             [0],
         )
         for (cid,) in items:
             molecule = resolver.get_molecule_from_pubchem(cid, "cid")
+            if molecule is None:
+                continue
             is_salt_or_mixture = molecule.SMILES.count(".") > 0
 
             if is_salt_or_mixture:
@@ -193,7 +196,7 @@ def get_molecules_from_pubchem_batchmode(
         query_Uids = []
         for cleaned_unique_identifier in cleaned_unique_identifiers:
             query_Uids.append(
-                f"<PCT-QueryUids_{pubchem_xml_mode[mode]}_E>{cleaned_unique_identifier}</PCT-QueryUids_{pubchem_xml_mode[mode]}_E>"
+                f"<PCT-QueryUids_{pubchem_xml_mode[mode]}_E>{xml_escape(cleaned_unique_identifier)}</PCT-QueryUids_{pubchem_xml_mode[mode]}_E>"
             )
         temp = "".join(query_Uids)
         root_query_Uids = f"<PCT-QueryUids_{pubchem_xml_mode[mode]}>{temp}</PCT-QueryUids_{pubchem_xml_mode[mode]}>"
@@ -296,7 +299,7 @@ def get_molecules_from_pubchem_batchmode(
 
         request_id = None
         n_try = 0
-        while request_id is None or n_try < 5:
+        while request_id is None and n_try < 5:
             request_text = resolver._resilient_request(
                 PUBCHEM_URL,
                 {
@@ -359,17 +362,20 @@ def get_molecules_from_pubchem_batchmode(
                     download_url = matches[0]
                     if download_url.startswith("ftp://"):
                         download_url = "https" + download_url[3:]
-                        break
+                    break
 
             if n_try > 15:
                 break
+            n_try += 1
 
             time.sleep(2)
 
         return download_url
 
     def get_results(download_url):
-        found_results = {}
+        found_results = []
+        if download_url is None:
+            return found_results
         n_try = 0
         while True:
             try:
@@ -392,6 +398,22 @@ def get_molecules_from_pubchem_batchmode(
 
         return found_results
 
+    def search_cids():
+        # lines of "identifier<TAB>cid", or None if PubChem did not answer
+        if mode == "cid":
+            return [
+                f"{identifier}\t{identifier.strip()}"
+                for identifier in cleaned_unique_identifiers
+                if identifier.strip().isdigit()
+            ]
+        request_id = cid_search_request()
+        if request_id is None:
+            return None
+        download_url = poll_request(request_id)
+        if download_url is None:
+            return None
+        return get_results(download_url)
+
     with resolver.query_molecule_cache_batchmode(
         "pubchem", mode, original_identifiers, save_not_found=False
     ) as (
@@ -408,11 +430,9 @@ def get_molecules_from_pubchem_batchmode(
         ]  # cleaned identifiers
         cleaned_unique_identifiers = set(cleaned_identifiers)
 
-        request_id = cid_search_request()
+        cid_lines = search_cids()
 
-        if request_id is not None:
-            download_url = poll_request(request_id)
-
+        if cid_lines is not None:
             found_results_by_identifier = {}
             found_results_by_cid_identifier = {}
             found_results_by_cid = {}
@@ -420,7 +440,7 @@ def get_molecules_from_pubchem_batchmode(
             CAS = {}
 
             results_with_name_errors = []
-            for result in get_results(download_url):
+            for result in cid_lines:
                 cleaned_unique_identifier, cid = result.split("\t")
 
                 if cleaned_unique_identifier not in found_results_by_cid_identifier:
@@ -624,8 +644,14 @@ def get_molecule_from_pubchem(
             accepted_status_codes = (
                 [200, 202] if pubchem_mode == "formula" else [200]
             )
+            quoted_identifier = urllib.parse.quote(identifier, safe="")
+            if pubchem_mode == "formula":
+                # PUG REST only accepts the formula in the path, the query form gives HTTP 400
+                url = f"{PUBCHEM_URL}formula/{quoted_identifier}/json"
+            else:
+                url = f"{PUBCHEM_URL}{pubchem_mode}/json?{pubchem_mode}={quoted_identifier}"
             request_text = resolver._resilient_request(
-                f'{PUBCHEM_URL}{pubchem_mode}/json?{pubchem_mode}={urllib.parse.quote(identifier, safe="")}',
+                url,
                 rejected_status_codes=[400, 404],
                 accepted_status_codes=accepted_status_codes,
             )
@@ -650,30 +676,30 @@ def get_molecule_from_pubchem(
                         ]
 
                         for cid_temp in cid_list:
+                            # only the searched formula filters what is cached here,
+                            # the other requirements are applied after the cache
                             cmp_temp = resolver.get_molecule_from_pubchem(
-                                str(cid_temp),
-                                "cid",
-                                required_formula,
-                                required_charge,
-                                required_structure_type,
+                                str(cid_temp), "cid", identifier
                             )
                             if cmp_temp:
                                 cmp_temp.mode = mode
                                 accepted_results.append(cmp_temp)
 
                     if not accepted_results:
-                        # if nothing was foung, try with the hill formula, as pubchem sometimes finds results using it
+                        # if nothing was found, try with the hill formula, as pubchem sometimes finds results using it
                         hill_formula = resolver.to_hill_formula(
                             resolver.formula_to_dictionary(identifier)
                         )
                         if identifier != hill_formula:
-                            return resolver.get_molecule_from_pubchem(
-                                hill_formula,
-                                mode,
-                                required_formula,
-                                required_charge,
-                                required_structure_type,
+                            hill_result = resolver.get_molecule_from_pubchem(
+                                hill_formula, mode
                             )
+                            if hill_result:
+                                accepted_results.append(hill_result)
+
+                    # cached for this formula and combined below like any other result;
+                    # PubChem lists the CIDs by relevance, so the first one wins
+                    molecules.extend(accepted_results)
 
                 else:
 
@@ -749,19 +775,11 @@ def get_molecule_from_pubchem(
                         get_prop_value(compound, "InChI", "Standard", str)
                     )
 
-                    if resolver.check_SMILES(
-                        SMILES,
-                        required_formula,
-                        required_charge,
-                        required_structure_type,
-                    ):
+                    # the requirements are applied after the cache, so a lookup
+                    # with other requirements later still finds the compound
+                    if resolver.check_SMILES(SMILES, None, None, None):
                         pass
-                    elif resolver.check_SMILES(
-                        SMILES_from_InChI,
-                        required_formula,
-                        required_charge,
-                        required_structure_type,
-                    ):
+                    elif resolver.check_SMILES(SMILES_from_InChI, None, None, None):
                         SMILES = SMILES_from_InChI
                     else:
                         molecules.clear()

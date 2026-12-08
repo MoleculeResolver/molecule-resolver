@@ -1,3 +1,4 @@
+import warnings
 import collections
 from datetime import datetime
 import os
@@ -308,7 +309,7 @@ class MoleculeResolver(
             regex.compile(p) for p in tighten_commas_on_enclosed_numbers_patterns
         ]
         self.tighten_commas_at_the_beginning_of_the_name_regex_compiled = regex.compile(
-            r"\b[A-za-z]+, ((?:(?:\d)[A-Za-z0-9']{0,3},? ?)+)|^((?:\d[A-Za-z0-9']{0,3},? ?)+)\-"
+            r"\b[A-Za-z]+, ((?:(?:\d)[A-Za-z0-9']{0,3},? ?)+)|^((?:\d[A-Za-z0-9']{0,3},? ?)+)\-"
         )
 
         self._init_session()
@@ -669,13 +670,26 @@ class MoleculeResolver(
             return valid_java_paths[0]
 
     @staticmethod
-    def _validate_resolution_mode(resolution_mode: ResolutionMode) -> None:
-        """Validate the chosen resolution mode."""
-        valid_modes = {"legacy", "consensus", "strict_isomer"}
+    def _validate_resolution_mode(resolution_mode: ResolutionMode) -> str:
+        """Validate the chosen resolution mode and return it, mapping deprecated names.
+
+        Raises:
+            ValueError: If the resolution mode is not known.
+        """
+        if resolution_mode == "legacy":
+            warnings.warn(
+                'resolution_mode="legacy" is deprecated and behaves exactly like the '
+                'default "consensus"; use resolution_mode="consensus" instead.',
+                DeprecationWarning,
+                stacklevel=3,
+            )
+            return "consensus"
+        valid_modes = {"consensus", "strict_isomer"}
         if resolution_mode not in valid_modes:
             raise ValueError(
-                "resolution_mode can only be one of: 'legacy', 'consensus', 'strict_isomer'."
+                "resolution_mode can only be one of: 'consensus', 'strict_isomer'."
             )
+        return resolution_mode
 
     def _collect_opsin_isomer_matches(
         self,
@@ -712,7 +726,7 @@ class MoleculeResolver(
         interactive: Optional[bool] = False,
         ignore_exceptions: Optional[bool] = False,
         search_strategy: SearchStrategy = "first_hit",
-        resolution_mode: ResolutionMode = "legacy",
+        resolution_mode: ResolutionMode = "consensus",
     ) -> Optional[Molecule]:
         """Searches for a single molecule across multiple chemical databases and services.
 
@@ -745,8 +759,11 @@ class MoleculeResolver(
             "all_matches" also keeps every match of each service (not only its best
             one), groups all of them by structure once and picks the structure
             supported by the most services.
-            resolution_mode (str): Resolution mode. Included for API consistency and
-            future expansion. Accepted values are "legacy", "consensus", "strict_isomer".
+            resolution_mode (str): How the structure is chosen among the candidates.
+            "consensus" (default) picks the structure group with the most crosschecks
+            and breaks ties with the weighted score (see docs/scoring.md);
+            "strict_isomer" additionally requires an OPSIN name match that confirms
+            the stereochemistry. "legacy" is deprecated and means "consensus".
 
         Returns:
             Optional[Molecule]: A Molecule object if found, None otherwise.
@@ -761,7 +778,9 @@ class MoleculeResolver(
         """
         if services_to_use is None:
             services_to_use = self._available_services
-        self._validate_resolution_mode(resolution_mode)
+        # a service listed twice would count as two crosschecks
+        services_to_use = list(dict.fromkeys(services_to_use))
+        resolution_mode = self._validate_resolution_mode(resolution_mode)
 
         (
             flattened_identifiers,
@@ -781,8 +800,9 @@ class MoleculeResolver(
             context="find_single",
         )
 
-        if required_formula is None and modes.count("formula") == 1:
-            required_formula = identifiers[modes.index("formula")]
+        # derived from the flattened lists: modes may be given as a string or in any case
+        if required_formula is None and flattened_modes.count("formula") == 1:
+            required_formula = flattened_identifiers[flattened_modes.index("formula")]
 
         SMILES = None
         additional_information = None
@@ -890,8 +910,9 @@ class MoleculeResolver(
                 identifier_used = chosen_candidate["identifier_used"]
                 current_service = chosen_candidate["service"]
 
-                synonyms = []
-                CAS = set()
+                # like first_hit, keep the names and CAS numbers given by the user
+                synonyms = list(synonyms)
+                CAS = set(CAS)
                 authoritative_cas = None
                 for candidate in best_group:
                     synonyms.extend(candidate["synonyms"])
@@ -1090,7 +1111,7 @@ class MoleculeResolver(
         try_to_choose_best_structure: Optional[bool] = True,
         ignore_exceptions: Optional[bool] = False,
         search_strategy: SearchStrategy = "first_hit",
-        resolution_mode: ResolutionMode = "legacy",
+        resolution_mode: ResolutionMode = "consensus",
         include_evidence: bool = False,
     ) -> Union[Optional[Molecule], list[Optional[Molecule]], ResolutionResult]:
         """Finds a single molecule with cross-checking across multiple services.
@@ -1114,8 +1135,11 @@ class MoleculeResolver(
             "all_matches" also keeps every match of each service (not only its best
             one), groups all of them by structure once and picks the structure
             supported by the most services.
-            resolution_mode (str): Resolution mode. Accepted values are "legacy",
-            "consensus", "strict_isomer".
+            resolution_mode (str): How the structure is chosen among the candidates.
+            "consensus" (default) picks the structure group with the most crosschecks
+            and breaks ties with the weighted score (see docs/scoring.md);
+            "strict_isomer" additionally requires an OPSIN name match that confirms
+            the stereochemistry. "legacy" is deprecated and means "consensus".
             include_evidence (bool): If True, return ResolutionResult with evidence payload.
 
         Returns:
@@ -1136,7 +1160,9 @@ class MoleculeResolver(
         """
         if services_to_use is None:
             services_to_use = self._available_services
-        self._validate_resolution_mode(resolution_mode)
+        # a service listed twice would count as two crosschecks
+        services_to_use = list(dict.fromkeys(services_to_use))
+        resolution_mode = self._validate_resolution_mode(resolution_mode)
 
         if minimum_number_of_crosschecks is None:
             minimum_number_of_crosschecks = 1
@@ -1160,8 +1186,10 @@ class MoleculeResolver(
             identifier_mode_pairs = self._expand_identifier_mode_pairs(
                 flattened_identifiers, flattened_modes, search_strategy
             )
-            if required_formula is None and modes.count("formula") == 1:
-                required_formula = identifiers[modes.index("formula")]
+            if required_formula is None and flattened_modes.count("formula") == 1:
+                required_formula = flattened_identifiers[
+                    flattened_modes.index("formula")
+                ]
 
             for service in services_to_use:
                 try:

@@ -14,6 +14,9 @@ from typing import Optional
 import urllib.parse
 import uuid
 import warnings
+import requests
+
+from moleculeresolver.errors import ServiceRequestError
 from moleculeresolver.molecule import Molecule
 from moleculeresolver.services.base import ServiceAdapter, ServiceSearchResult
 
@@ -184,47 +187,52 @@ def get_molecule_from_OPSIN(
         molecules,
     ):
         if not entry_available:
-            response_text = resolver._resilient_request(
-                f"https://www.ebi.ac.uk/opsin/ws/{urllib.parse.quote(name)}.json"
-            )
-
+            # OPSIN answers names it cannot parse with 404 and a FAILURE status
+            web_error = None
+            try:
+                response_text = resolver._resilient_request(
+                    f"https://www.ebi.ac.uk/opsin/ws/{urllib.parse.quote(name)}.json",
+                    accepted_status_codes=[200, 404],
+                    rejected_status_codes=[],
+                )
+            except (ServiceRequestError, requests.exceptions.ConnectionError) as error:
+                response_text, web_error = None, error
+            temp = None
             if response_text is not None:
-                temp = json.loads(response_text)
-                if temp["status"] == "SUCCESS" or (
-                    allow_warnings and temp["status"] == "WARNING"
-                ):
-                    if resolver.check_SMILES(
-                        temp["smiles"],
-                        required_formula,
-                        required_charge,
-                        required_structure_type,
-                    ):
+                try:
+                    temp = json.loads(response_text)
+                except json.JSONDecodeError:
+                    temp = None
+
+            # results with warnings are cached too and filtered below, so the
+            # cache does not depend on allow_warnings; the requirements are
+            # applied after the cache as well
+            if temp is not None:
+                if temp.get("status") in ("SUCCESS", "WARNING"):
+                    if resolver.check_SMILES(temp.get("smiles"), None, None, None):
                         SMILES = temp["smiles"]
-                    else:
+                    elif temp.get("inchi"):
                         SMILES_from_InChI = resolver.InChI_to_SMILES(temp["inchi"])
-                        if resolver.check_SMILES(
-                            SMILES_from_InChI,
-                            required_formula,
-                            required_charge,
-                            required_structure_type,
-                        ):
+                        if resolver.check_SMILES(SMILES_from_InChI, None, None, None):
                             SMILES = SMILES_from_InChI
 
-                    if "warnings" in temp:
+                    if temp["status"] == "WARNING":
                         additional_information = "WARNINGS: " + ", ".join(
-                            temp["warnings"]
+                            temp.get("warnings") or ["unknown"]
                         )
 
-            else:
+            elif web_error is not None and resolver._java_path:
                 # fall back to offline OPSIN
                 SMILES = resolver._get_and_run_OPSIN_executable(
                     (name,), allow_uninterpretable_stereo=allow_warnings
                 )
                 additional_information = (
-                    ("allow_uninterpretable_stereo" if allow_warnings else ""),
+                    "allow_uninterpretable_stereo" if allow_warnings else ""
                 )
                 if SMILES:
                     SMILES = SMILES[0]
+            elif web_error is not None:
+                raise ServiceRequestError(f"OPSIN could not be reached: {web_error}")
 
             if SMILES:
                 molecules.append(
@@ -236,6 +244,9 @@ def get_molecule_from_OPSIN(
                         additional_information=additional_information,
                     )
                 )
+
+    if not allow_warnings:
+        molecules = [m for m in molecules if not m.additional_information]
 
     return resolver.filter_and_combine_molecules(
         molecules,

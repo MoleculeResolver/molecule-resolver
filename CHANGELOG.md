@@ -17,8 +17,86 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   It keeps every match of every service, groups them by structure once, and picks
   the structure supported by the most services. See `docs/search_strategy.md`.
 
+### Fixed
+
+- PubChem formula search never returned a result: the formula was sent in the query
+  string (rejected by PubChem with HTTP 400) and the matches were discarded.
+- `formula_to_dictionary` counted only the first part of hydrates such as
+  `CuSO4*5H2O` and ignored coefficients like `5H2O`.
+- `formula_to_dictionary` handed out its cached dictionary, so `to_hill_formula` and
+  `check_formula(..., differentiate_deuterium=False)` changed the result of later calls.
+- `remove_isotopes` changed the molecule passed in, which could be the cached one from
+  `get_from_SMILES`; comparing with `differentiate_isotopes=False` then made isotope
+  labelled molecules equal to unlabelled ones for the rest of the session. It now
+  returns a copy without explicit hydrogens, so `[2H]OC` and `OC` compare equal when
+  isotopes are ignored.
+- `find_duplicates_in_molecule_dictionary` always raised `ValueError`, and
+  `intersect_molecule_dictionaries(mode="inchi")` raised `TypeError`.
+- `expand_CAS_heuristically` raised `TypeError` for a list of CAS numbers.
+- `_resilient_request` raised `AttributeError` instead of returning `None` after
+  repeated timeouts, and no longer changes the `kwargs` and headers passed in.
+- Several services filtered their results by `required_formula`, `required_charge` or
+  `required_structure_type` before caching them (PubChem, OPSIN, NIST, SRS, CAS
+  registry), so a lookup with a wrong formula cached "not found" for good. The
+  requirements are now applied after the cache. OPSIN results with warnings are
+  cached too and dropped afterwards unless `allow_warnings=True`.
+- Failed requests (timeouts, HTTP 5xx after all retries) were cached as "not found"
+  by every service, so a short outage hid compounds until the cache entry expired.
+  They are no longer cached, a warning names the service and query, and the query is
+  tried again next time. In batch mode the failed batch gives `None` for its
+  identifiers. OPSIN falls back to the offline version (with Java) when the web
+  service fails.
+- PubChem batch mode looped forever when the download URL was not an `ftp://` URL,
+  resubmitted every info request five times, sent identifiers containing `&` or `<`
+  as broken XML, and raised `KeyError` in `cid` mode.
+- `get_molecule_for_ion_from_partial_pubchem_search` raised `AttributeError` when a
+  CID from the search page could not be loaded.
+- CIR raised an error when several of its resolvers answered (e.g. `CO` read as
+  methanol and as cobalt); such ambiguous answers now give `None`.
+- CTS raised `RuntimeError` for identifiers with surrounding whitespace and dropped
+  the CAS number of CAS queries.
+- SRS raised `IndexError` when two records shared a CAS number, and batch requests
+  could exceed the 2000-character URL limit.
+- Chemeo, CompTox and NIST raised `TypeError` or `AttributeError` when a request
+  failed; NIST now accepts `inchi` as its docstring says. OPSIN raised
+  `FileNotFoundError` for names it cannot parse when Java is missing and stored a
+  tuple as `additional_information` after the offline fallback.
+- ChEBI searched for ethanol whatever SMILES was given.
+- Chemistry: `try_disconnect_more_metals` produced wrong charges and disconnected
+  metals with unmatched neighbours; `convert_zwitterion_to_sulfynil` converted
+  every S=O of a sulfur; `standardize_mol` ignored `fix_rdkit_normalization_exceptions`
+  for fragments; `get_resonance_SMILES` crashed on unparsable SMILES; the unsanitized
+  fallback of `get_from_SMILES` accepted any broken SMILES; `SMILES_to_InChI` and
+  `get_SMILES_from_Mol_format` crashed or returned `""` for empty input.
+- Names: `clean_chemical_name` removed HTML-escaped characters before unescaping;
+  `filter_and_sort_synonyms` fell back to a whole pipe-joined string;
+  `expand_name_heuristically` rejected a dict of replacements; `parse_items_from_html`
+  returned nothing when no indices were required.
+- Resolution: `group_molecules_by_structure` raised `KeyError`; batch results were
+  misaligned when identifiers were skipped; a single mode or formula was not applied
+  to every identifier; `minimum_number_of_crosschecks=0` was ignored; the required
+  formula was not derived from formula identifiers; exhaustive search dropped the
+  synonyms and CAS numbers given; services listed twice were queried twice.
+- Cache: connections were not reopened in new threads; `delete_expired` compared
+  local times with UTC; `exists` returned `None` instead of `False` for a list;
+  identical entries were saved twice; CAS numbers with `|` broke the stored list.
+- Names are cached case-insensitively throughout: a batch with `water` and `Water`
+  now saves one entry, and a search no longer mixes the results of spellings saved
+  separately by older versions (the spelling with a structure wins, then the exact
+  spelling, then the first saved). Formulas, SMILES and InChI stay case-sensitive.
+  As before, only ASCII letters are folded (SQLite `NOCASE`).
+
 ### Changed
 
+- `resolution_mode` defaults to `"consensus"`. `"legacy"` is deprecated: it always
+  behaved exactly like `"consensus"` (the weighted scoring ran in both) and now
+  raises a `DeprecationWarning` and is treated as `"consensus"`.
+- `_resilient_request` tells a failed request from a legitimate "not found": it
+  returns `None` only for one of the `rejected_status_codes` (e.g. 404) and raises
+  the new `ServiceRequestError` (with `url` and `status_code`) when the retries are
+  used up, instead of printing the error and returning `None`. `ServiceRequestError`
+  and its base `TransientServiceError` are importable from `moleculeresolver`.
+  Calls to the `get_molecules_from_*_batchmode` methods now raise it as well.
 - `moleculeresolver.py` is split into modules: helpers into mixins (`http`,
   `cache_lookup`, `validation`, `names`, `chem/*`, `resolution/*`) and one module
   per service in `services/`, holding its functions and its adapter. Supported modes

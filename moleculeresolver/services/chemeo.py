@@ -5,6 +5,7 @@ bound to it as methods of the same name.
 """
 
 import json
+
 from typing import Optional
 import urllib.parse
 import warnings
@@ -102,7 +103,7 @@ def get_molecule_from_Chemeo(
                 rejected_status_codes=[404],
             )
 
-            if "Forbidden" in request_text:
+            if request_text is not None and "Forbidden" in request_text:
                 raise ValueError("The API token given for chemeo is not valid.")
 
             if (
@@ -116,10 +117,9 @@ def get_molecule_from_Chemeo(
                     rejected_status_codes=[403, 404],
                 )
 
-                temp = json.loads(request_text)
+                temp = json.loads(request_text) if request_text else {}
 
-                for i in range(temp["total"]):
-                    result = temp["comps"][i]
+                for result in temp.get("comps") or []:
 
                     temp_synonyms = []
                     temp_SMILES = None

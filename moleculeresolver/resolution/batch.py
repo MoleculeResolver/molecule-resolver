@@ -1,8 +1,10 @@
 """Batch queries and parallel resolution of many molecules."""
 
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 from tqdm import tqdm
+from moleculeresolver.errors import TransientServiceError
 from moleculeresolver.molecule import Molecule
 from moleculeresolver.options import SearchStrategy, ResolutionMode
 
@@ -108,7 +110,7 @@ class BatchMixin:
             chunks = list(
                 self.chunker(
                     list(zip(_identifiers, _identifier_indices, strict=True)),
-                    batch_size,
+                    batch_size or max(1, len(_identifiers)),  # None: one batch
                 )
             )
 
@@ -117,9 +119,16 @@ class BatchMixin:
                     identifier_indices_chunk = [val[1] for val in chunk]
                     identifier_chunk = [val[0] for val in chunk]
 
-                    results_for_this_chunk = self._service_adapters.get(
-                        service
-                    ).fetch_batch(self, identifier_chunk, mode)
+                    try:
+                        results_for_this_chunk = self._service_adapters.get(
+                            service
+                        ).fetch_batch(self, identifier_chunk, mode)
+                    except TransientServiceError as error:
+                        warnings.warn(
+                            f"{service} could not answer a batch of {len(chunk)} "
+                            f"{mode} queries, they are tried again next time: {error}"
+                        )
+                        results_for_this_chunk = [None] * len(chunk)
 
                     for index, result in zip(
                         identifier_indices_chunk, results_for_this_chunk, strict=True
@@ -141,13 +150,8 @@ class BatchMixin:
                             "The number of returned values should be equal to the unique values asked for."
                         )
 
-            results[mode] = []
-            for index in range(len(identifiers)):
-                if index in _identifier_indices:
-                    if index in this_mode_results:
-                        results[mode].append(this_mode_results[index])
-                    else:
-                        results[mode].append(None)
+            # one entry per input, None where the input has no identifier of this mode
+            results[mode] = [this_mode_results.get(index) for index in range(len(identifiers))]
 
         return results, all_supported_modes
 
@@ -167,7 +171,7 @@ class BatchMixin:
         max_workers: Optional[int] = 5,
         ignore_exceptions: bool = True,
         search_strategy: SearchStrategy = "first_hit",
-        resolution_mode: ResolutionMode = "legacy",
+        resolution_mode: ResolutionMode = "consensus",
     ) -> list[Optional[Molecule]]:
         """Finds multiple molecules in parallel based on provided identifiers and criteria.
 
@@ -218,8 +222,11 @@ class BatchMixin:
             "all_matches" also keeps every match of each service (not only its best
             one), groups all of them by structure once and picks the structure
             supported by the most services.
-            resolution_mode (str): Resolution mode. Accepted values are "legacy",
-            "consensus", "strict_isomer".
+            resolution_mode (str): How the structure is chosen among the candidates.
+            "consensus" (default) picks the structure group with the most crosschecks
+            and breaks ties with the weighted score (see docs/scoring.md);
+            "strict_isomer" additionally requires an OPSIN name match that confirms
+            the stereochemistry. "legacy" is deprecated and means "consensus".
 
         Returns:
             list[Optional[Molecule]]: A list of found molecules, where each molecule is represented
@@ -239,7 +246,16 @@ class BatchMixin:
         # reinitialize session
         self._session = None
         self._init_session(pool_maxsize=max_workers * 2)
-        self._validate_resolution_mode(resolution_mode)
+        resolution_mode = self._validate_resolution_mode(resolution_mode)
+
+        # a single mode in a list, e.g. the default ["name"], applies to all identifiers
+        if (
+            isinstance(modes, list)
+            and len(modes) == 1
+            and isinstance(modes[0], str)
+            and len(identifiers) != 1
+        ):
+            modes = modes[0]
 
         if isinstance(modes, str):
             temp_modes = []
@@ -252,9 +268,11 @@ class BatchMixin:
         if services_to_use is None:
             services_to_use = self._available_services
 
-        services_to_use = [service.lower() for service in services_to_use]
+        services_to_use = list(dict.fromkeys(service.lower() for service in services_to_use))
         if required_formulas is None:
             required_formulas = [None] * len(identifiers)
+        elif isinstance(required_formulas, str):
+            required_formulas = [required_formulas] * len(identifiers)
 
         if required_structure_types is not None:
             if isinstance(required_structure_types, str):
@@ -330,7 +348,7 @@ class BatchMixin:
             required_structure_types,
             strict=True,
         ):
-            if minimum_number_of_crosschecks is None:
+            if not minimum_number_of_crosschecks:
                 args.append(
                     (
                         identifier,

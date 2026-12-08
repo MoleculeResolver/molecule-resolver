@@ -208,11 +208,12 @@ class NamesMixin:
             ):
                 map_to_replace.append((greek_letter, spelled_out_version))
 
-        if replace_non_printable_characters:
-            chemical_name = self.replace_non_printable_characters(chemical_name)
-
+        # unescape first, so escaped non-printables such as &#8203; are removed as well
         if unescape_html:
             chemical_name = html.unescape(chemical_name)
+
+        if replace_non_printable_characters:
+            chemical_name = self.replace_non_printable_characters(chemical_name)
 
         if normalize:
             nfkd_form = unicodedata.normalize("NFKD", chemical_name)
@@ -274,7 +275,7 @@ class NamesMixin:
             Defaults to 5.
 
             strict (Optional[bool]): If True, returns an empty list when no synonyms pass the
-            filters. If False, returns ["Noname"] when no synonyms pass the filters.
+            filters. If False, returns the first given synonym when none pass the filters.
             Defaults to False.
 
         Returns:
@@ -287,7 +288,8 @@ class NamesMixin:
                 * Rejecting synonyms containing specific tokens (e.g., "SCHEMBL", "AKOS", etc.)
                 * Filtering based on character case and specific regex patterns.
             - Attempts to standardize the format of certain types of synonyms.
-            - If no synonyms pass the filters and `strict` is False, returns ["Noname"].
+            - If no synonyms pass the filters and `strict` is False, returns the first given
+              (non-empty) synonym, or an empty list if there is none.
         """
         # heuristics used here are mainly to remove synonyms from pubchem
         synonyms = [
@@ -380,11 +382,11 @@ class NamesMixin:
             synonyms_taken, number_of_synonyms_to_take
         )
 
-        if len(final_synonyms_taken) == 0:
-            if not strict:
-                if len(synonyms) == 0:
-                    synonyms.append("Noname")
-                final_synonyms_taken = [synonyms[0]]
+        if len(final_synonyms_taken) == 0 and not strict:
+            # fall back to the first name given, split on pipes as the cache does not
+            # allow them in synonyms
+            given_names = [s.strip() for s in temp if s and s.strip()]
+            final_synonyms_taken = given_names[:1]
 
         return final_synonyms_taken
 
@@ -457,7 +459,7 @@ class NamesMixin:
 
         temp_name = name
         # sometimes names are like this 2,6,10-Trimethyldodecane (Farnesane)
-        m = regex.match("(.*?) \((\w*)\)$", name)
+        m = regex.match(r"(.*?) \((\w*)\)$", name)
         if m:
             temp_name = m.group(1).strip()
             names.append(temp_name)
@@ -578,6 +580,9 @@ class NamesMixin:
                 if new_name not in names:
                     names.append(new_name)
 
+        if isinstance(maps_to_replace, dict):
+            maps_to_replace = list(maps_to_replace.items())
+
         for temporary_name in names:
             for pattern, replacement in maps_to_replace:
                 ms = regex.findall(pattern, temporary_name)
@@ -676,9 +681,9 @@ class NamesMixin:
         Notes:
             - Currently not implemented.
         """
-        html_code = regex.sub("\s+", " ", html_code)
+        html_code = regex.sub(r"\s+", " ", html_code)
         html_code = html_code.replace("&nbsp;", " ")
-        html_code = regex.sub("\s+", " ", html_code)
+        html_code = regex.sub(r"\s+", " ", html_code)
         return html_code
 
 
@@ -753,7 +758,7 @@ class NamesMixin:
                 value = property_matches[0].strip() if property_matches else None
                 item.append(value)
 
-            add_item = False
+            add_item = True  # no required properties: keep every item
             if property_indices_required:
                 add_item = all(
                     [

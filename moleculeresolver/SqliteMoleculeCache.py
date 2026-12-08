@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 import os
 import sqlite3
 from typing import Optional, Union
@@ -6,6 +6,37 @@ import threading
 import uuid
 
 from moleculeresolver.molecule import Molecule
+
+
+def _rows_of_one_identifier(rows: list[tuple], identifier: str) -> list[tuple]:
+    """Keep the rows saved under one spelling of the identifier.
+
+    Names are matched case-insensitively, and caches written by older versions
+    may hold the same name in several spellings (e.g. "water" and "Water").
+    Their results are not mixed: the spelling with a structure is used,
+    preferring the exact spelling and then the one saved first.
+
+    Args:
+        rows (list[tuple]): Rows of (molecule id, stored identifier, SMILES, ...).
+        identifier (str): The identifier searched for.
+
+    Returns:
+        list[tuple]: The rows of the chosen spelling, without id and identifier.
+    """
+    rows_by_identifier = {}
+    for row in sorted(rows, key=lambda row: row[0]):
+        rows_by_identifier.setdefault(row[1], []).append(row[2:])
+    if len(rows_by_identifier) <= 1:
+        return [row for rows_ in rows_by_identifier.values() for row in rows_]
+
+    with_structure = [
+        spelling
+        for spelling, rows_ in rows_by_identifier.items()
+        if any(row[0] for row in rows_)
+    ]
+    candidates = with_structure or list(rows_by_identifier)
+    chosen = identifier if identifier in candidates else candidates[0]
+    return rows_by_identifier[chosen]
 
 
 class SqliteMoleculeCache:
@@ -91,7 +122,8 @@ class SqliteMoleculeCache:
             sqlite3.Connection: A SQLite database connection for the current thread.
         """
         thread_id = threading.get_ident()
-        if thread_id not in self._connections:
+        # None marks a connection closed by __exit__; open a new one when used again
+        if self._connections.get(thread_id) is None:
             self._connections[thread_id] = sqlite3.connect(
                 self.db_path, check_same_thread=False
             )
@@ -157,6 +189,12 @@ class SqliteMoleculeCache:
             )
             this_thread_connection.execute(
                 """
+                CREATE INDEX IF NOT EXISTS idx_molecules_service_identifier_mode_identifier_nocase
+                ON molecules(service, identifier_mode, identifier COLLATE NOCASE)
+            """
+            )
+            this_thread_connection.execute(
+                """
                 CREATE INDEX IF NOT EXISTS idx_covering_synonyms ON synonyms (molecule_id, synonym COLLATE NOCASE, synonym_index)
             """
             )
@@ -199,6 +237,8 @@ class SqliteMoleculeCache:
                     raise ValueError(
                         'molecule names i.e. synonyms must not contain pipe symbols: "|"'
                     )
+                if any(["|" in cas for cas in molecule.CAS]):
+                    raise ValueError('CAS numbers must not contain pipe symbols: "|"')
 
         if isinstance(service, str):
             service = [service] * len(molecules)
@@ -399,6 +439,7 @@ class SqliteMoleculeCache:
 
                 sql = f"""
                 SELECT molecules.id,
+                    molecules.identifier,
                     SMILES,
                     additional_information,
                     GROUP_CONCAT(synonym_index || '|' || synonym, '||'),
@@ -411,7 +452,9 @@ class SqliteMoleculeCache:
                 """
                 cursor = this_thread_connection.execute(sql, values)
 
-                molecule_rows = [row[1:] for row in cursor if row[0]]
+                molecule_rows = _rows_of_one_identifier(
+                    [row for row in cursor if row[0]], identifier
+                )
 
                 if only_check_for_existence:
                     return len(molecule_rows) != 0
@@ -479,7 +522,8 @@ class SqliteMoleculeCache:
                 cursor = this_thread_connection.execute(
                     f"""
                     SELECT search_index,
-                        m.id{optional_columns}
+                        m.id,
+                        m.identifier{optional_columns}
                         FROM {this_transaction_unique_temp_table_name} AS t
                         INNER JOIN molecules AS m
                             ON m.identifier_mode = '{identifier_mode[0]}'
@@ -496,37 +540,21 @@ class SqliteMoleculeCache:
                 results = [None] * len(service)
                 rows = cursor.fetchall()
                 if only_check_for_existence:
+                    results = [False] * len(service)
                     for row in rows:
-                        search_index, molecule_id = row
+                        search_index, molecule_id, _ = row
                         results[search_index] = molecule_id is not None
                 else:
                     rows_by_search_index = {}
                     for row in rows:
-                        (
-                            search_index,
-                            molecule_id,
-                            SMILES,
-                            additional_information,
-                            temp_synonyms,
-                            temp_cas_numbers,
-                        ) = row
-
-                        entry_found = molecule_id is not None
-                        if entry_found:
-                            if search_index not in rows_by_search_index:
-                                rows_by_search_index[search_index] = []
-
-                            if SMILES:
-                                rows_by_search_index[search_index].append(
-                                    (
-                                        SMILES,
-                                        additional_information,
-                                        temp_synonyms,
-                                        temp_cas_numbers,
-                                    )
-                                )
+                        search_index, molecule_id = row[0], row[1]
+                        if molecule_id is not None:
+                            rows_by_search_index.setdefault(search_index, []).append(
+                                row[1:]
+                            )
 
                     for search_index, rows in rows_by_search_index.items():
+                        rows = _rows_of_one_identifier(rows, identifier[search_index])
                         results[search_index] = rows_to_molecules(
                             service[search_index],
                             identifier_mode[search_index],
@@ -606,6 +634,17 @@ class SqliteMoleculeCache:
         """
         return self._search(service, identifier_mode, identifier)
 
+    def _expiration_as_utc_string(self) -> str:
+        """The expiration datetime in the format and time zone (UTC) of SQLite's CURRENT_TIMESTAMP.
+
+        A naive datetime is taken as local time, like datetime.now() returns it.
+        """
+        return (
+            self.expiration_datetime.astimezone(timezone.utc)
+            .replace(tzinfo=None)
+            .strftime("%Y-%m-%d %H:%M:%S")
+        )
+
     def delete_expired(self) -> None:
         """
         Delete expired molecules from the cache.
@@ -623,7 +662,7 @@ class SqliteMoleculeCache:
                     DELETE FROM molecules
                     WHERE datetime_added < ?
                 """,
-                    (self.expiration_datetime,),
+                    (self._expiration_as_utc_string(),),
                 )
 
     def delete_by_service(self, service: str, mode: Optional[str] = '%') -> None:

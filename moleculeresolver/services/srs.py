@@ -215,7 +215,10 @@ def _match_SRS_results_to_identifiers(
                                     most_common = collections.Counter(
                                         number_of_synonyms_found_in_ITN_info
                                     ).most_common(2)
-                                    if most_common[0][1] > most_common[1][1]:
+                                    if most_common and (
+                                        len(most_common) == 1
+                                        or most_common[0][1] > most_common[1][1]
+                                    ):
                                         best_ITNs = [most_common[0][0]]
 
                 if best_ITNs:
@@ -297,21 +300,22 @@ def get_molecules_from_SRS_batchmode(
         chunks_identifer_indices = []
         this_chunk_identifiers = []
         this_chunk_identifier_indices = []
+        def url_for(chunk):
+            return f'{SRS_URL}/{mode}?{mode}List={urllib.parse.quote("|".join(chunk))}&qualifier=exact'
+
+        # keep every URL below 2000 characters: close the chunk before it gets too long
         for identifier_index, identifier in zip(
             indices_of_identifiers_to_search, identifiers_to_search, strict=True
         ):
-            this_chunk_identifiers.append(identifier)
-            this_chunk_identifier_indices.append(identifier_index)
-            if (
-                len(
-                    f'{SRS_URL}/{mode}?{mode}List={urllib.parse.quote("|".join(this_chunk_identifiers))}&qualifier=exact'
-                )
-                >= 2000
-            ):
+            if this_chunk_identifiers and len(
+                url_for(this_chunk_identifiers + [identifier])
+            ) >= 2000:
                 chunks_identifiers.append(this_chunk_identifiers)
                 chunks_identifer_indices.append(this_chunk_identifier_indices)
                 this_chunk_identifiers = []
                 this_chunk_identifier_indices = []
+            this_chunk_identifiers.append(identifier)
+            this_chunk_identifier_indices.append(identifier_index)
 
         if this_chunk_identifiers:
             chunks_identifiers.append(this_chunk_identifiers)
@@ -321,7 +325,7 @@ def get_molecules_from_SRS_batchmode(
             chunks_identifer_indices, chunks_identifiers, strict=True
         ):
             search_response_text = resolver._resilient_request(
-                f'{SRS_URL}/{mode}?{mode}List={urllib.parse.quote("|".join(chunk_identifiers))}&qualifier=exact',
+                url_for(chunk_identifiers),
                 rejected_status_codes=[404, 500],
                 kwargs={"timeout": 60},
             )
@@ -463,12 +467,7 @@ def get_molecule_from_SRS(
                     synonyms = resolver.filter_and_sort_synonyms(
                         primary_names + synonyms
                     )
-                    if resolver.check_SMILES(
-                        SMILES,
-                        required_formula,
-                        required_charge,
-                        required_structure_type,
-                    ):
+                    if resolver.check_SMILES(SMILES, None, None, None):
                         molecules.append(
                             Molecule(
                                 SMILES,

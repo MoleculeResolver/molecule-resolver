@@ -479,8 +479,8 @@ class ComparisonMixin:
         yield from self.intersect_molecule_dictionaries(
             molecules,
             molecules,
-            clustered_molecules,
-            clustered_molecules,
+            clustered_molecules=clustered_molecules,
+            clustered_other_molecules=clustered_molecules,
             report_same_keys=False,
         )
 
@@ -627,7 +627,7 @@ class ComparisonMixin:
                             elif self.are_InChIs_equal(
                                 Chem.MolToInchi(mol_molecule),
                                 Chem.MolToInchi(other_mol_molecule),
-                                isomeric=False,
+                                differentiate_isomers=False,
                             ):
                                 are_equal = True
                                 same_isomer_information = False

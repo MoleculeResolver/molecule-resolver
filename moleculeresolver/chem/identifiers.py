@@ -216,7 +216,6 @@ class IdentifierMixin:
             return False
 
 
-    @cache
     def expand_CAS_heuristically(
         self, CAS: Union[str, list[str]], max_swaps: int = 2
     ) -> list[str]:
@@ -241,6 +240,13 @@ class IdentifierMixin:
         if isinstance(CAS, list):
             return [self.expand_CAS_heuristically(v, max_swaps) for v in CAS]
 
+        # the search is cached; lists are not hashable, so the cache sits below the
+        # list handling and a copy is returned so callers cannot change the cache
+        return list(self._expand_CAS_heuristically(CAS, max_swaps))
+
+    @cache
+    def _expand_CAS_heuristically(self, CAS: str, max_swaps: int = 2) -> list[str]:
+        """Cached search of expand_CAS_heuristically for a single CAS string."""
         if self.is_valid_CAS(CAS):
             return [CAS]
 

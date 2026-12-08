@@ -62,7 +62,8 @@ class StandardizationMixin:
               or may have known issues (e.g., with mercury compounds).
         """
         metals = "[#3,#11,#19,#37,#55,#87,#4,#12,#20,#38,#56,#88,#21,#22,#23,#24,#25,#26,#27,#28,#29,#30,#13,#31,#39,#40,#41,#42,#43,#44,#45,#46,#47,#48,#49,#50,#72,#73,#74,#75,#76,#77,#78,#79,#80,#81,#82,#83]"
-        SMARTS = f"{metals}~[B,C,#14,P,#33,#51,S,#34,#52,F,Cl,Br,I,#85]"
+        # atomic numbers, so aromatic carbon (e.g. Grignard reagents) matches too
+        SMARTS = f"{metals}~[#5,#6,#14,#15,#33,#51,#16,#34,#52,#9,#17,#35,#53,#85]"
         mol = Chem.MolFromSmiles(SMILES)
         if not mol:
             return SMILES
@@ -72,27 +73,30 @@ class StandardizationMixin:
             return SMILES
 
         property_name = "molecule_resolver_charge"
-        cation_charges = {}
+        # breaking a metal-nonmetal bond of order n moves n electrons to the nonmetal:
+        # the metal's charge goes up by n and the nonmetal's down by n, so the total
+        # charge is conserved
+        new_charges = {}
+        matched_bonds_per_metal = {}
         bonds_to_be_broken = []
         for cation_id, anion_id in hit_ats:
-            cation = mol.GetAtomWithIdx(cation_id)
-            if cation_id not in cation_charges:
-                cation_charge = cation.GetTotalDegree()
-                cation_charges[cation_id] = cation_charge
-                cation.SetIntProp(property_name, cation_charge)
-            else:
-                cation_charge = cation_charges[cation_id]
-
             bond_to_be_broken = mol.GetBondBetweenAtoms(cation_id, anion_id)
             bonds_to_be_broken.append(bond_to_be_broken.GetIdx())
+            bond_order = int(bond_to_be_broken.GetBondTypeAsDouble())
+            for atom_id, change in ((cation_id, bond_order), (anion_id, -bond_order)):
+                if atom_id not in new_charges:
+                    new_charges[atom_id] = mol.GetAtomWithIdx(atom_id).GetFormalCharge()
+                new_charges[atom_id] += change
+            matched_bonds_per_metal[cation_id] = matched_bonds_per_metal.get(cation_id, 0) + 1
 
-            anion_charge = -1 * int(bond_to_be_broken.GetBondType())
-            anion = mol.GetAtomWithIdx(anion_id)
-            anion.SetIntProp(property_name, anion_charge)
-            cation_charges[cation_id] += anion_charge
+        # only disconnect metals that are bound to nothing but the matched nonmetals
+        for cation_id, n_matched_bonds in matched_bonds_per_metal.items():
+            cation = mol.GetAtomWithIdx(cation_id)
+            if cation.GetDegree() + cation.GetTotalNumHs() != n_matched_bonds:
+                return SMILES
 
-        if not all(v == 0 for v in cation_charges.values()):
-            return SMILES  # charge missmatch
+        for atom_id, charge in new_charges.items():
+            mol.GetAtomWithIdx(atom_id).SetIntProp(property_name, charge)
 
         fragment_mols = rdmolops.GetMolFrags(
             rdmolops.FragmentOnBonds(mol, bonds_to_be_broken), asMols=True
@@ -194,9 +198,14 @@ class StandardizationMixin:
 
         rw_mol = Chem.RWMol(mol)
 
+        converted_sulfur_atoms = set()
         for match in matches:
             atom1 = match[0]
             atom2 = match[1]
+            # one S=O per sulfur: C[S+]([O-])[O-] becomes CS(=O)[O-], keeping its charge
+            if atom1 in converted_sulfur_atoms:
+                continue
+            converted_sulfur_atoms.add(atom1)
 
             # Change bond to double
             bond = rw_mol.GetBondBetweenAtoms(atom1, atom2)
@@ -297,6 +306,7 @@ class StandardizationMixin:
                     uncharge,
                     try_assign_sterochemistry,
                     remove_atom_mapping_number,
+                    fix_rdkit_normalization_exceptions,
                 )
                 if standardized_mol_fragment is None:
                     return None
@@ -376,12 +386,17 @@ class StandardizationMixin:
 
         Notes:
             - Setting an atom's isotope to 0 indicates the most common isotope for that element.
-            - Modifies the input molecule in-place before returning a new molecule with explicit hydrogens removed.
+            - The input molecule is not changed (it may be a cached one, e.g. from get_from_SMILES).
             - Removing explicit hydrogens can change the molecule's representation but not its chemical identity.
+              It is needed so that e.g. [2H]OC becomes CO and not [H]OC.
         """
+        mol = Chem.Mol(mol)
         for atom in mol.GetAtoms():
             atom.SetIsotope(0)
-        return mol
+        try:
+            return Chem.RemoveHs(mol)
+        except Exception:
+            return Chem.RemoveHs(mol, sanitize=False)
 
 
     @cache
@@ -412,6 +427,8 @@ class StandardizationMixin:
             ['C=C-C=C', 'C=C=C-C', 'C-C=C=C']
         """
         mol = self.get_from_SMILES(SMILES)
+        if mol is None:
+            return [SMILES] if SMILES else []
         rms = Chem.ResonanceMolSupplier(mol)
         # the following line is a workaroung for https://github.com/rdkit/rdkit/issues/6704
         rms.SetProgressCallback(EmptyResonanceMolSupplierCallback())

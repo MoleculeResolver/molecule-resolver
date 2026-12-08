@@ -58,10 +58,10 @@ class ConversionMixin:
         """
         mol = self.get_from_SMILES(smiles)
 
-        if mol is None:
+        if mol is None or mol.GetNumAtoms() == 0:
             return None
 
-        return Chem.MolToInchi(mol)
+        return Chem.MolToInchi(mol) or None
 
 
     @cache
@@ -176,6 +176,16 @@ class ConversionMixin:
                 mol = Chem.MolFromSmiles(SMILES, sanitize=False)
                 if mol is None:
                     return None
+                # only tolerate valence problems of halogens and boron (e.g. ClF3),
+                # not e.g. pentavalent carbon or aromatic rings that cannot be kekulized
+                tolerated_elements = {"F", "Cl", "Br", "I", "B"}
+                for problem in Chem.DetectChemistryProblems(mol):
+                    if (
+                        problem.GetType() != "AtomValenceException"
+                        or mol.GetAtomWithIdx(problem.GetAtomIdx()).GetSymbol()
+                        not in tolerated_elements
+                    ):
+                        return None
                 mol.UpdatePropertyCache(strict=False)
         else:
             mol.UpdatePropertyCache()
@@ -233,8 +243,8 @@ class ConversionMixin:
         """
         Convert a molecule from MOL format to SMILES representation.
 
-        Takes either a MOL block string or a URL pointing to a MOL file, converts it to an RDKit molecule object,
-        standardizes it, and returns the SMILES representation.
+        Takes either a MOL block string or a URL pointing to a MOL file, converts it to an RDKit molecule object
+        and returns its canonical SMILES (not standardized; callers standardize later).
 
         Args:
             molblock (Optional[str]): A string containing the molecule information in MOL format.
@@ -256,7 +266,7 @@ class ConversionMixin:
             - If a URL is provided, the method will attempt to fetch the MOL data from it.
             - Includes a fix for potential issues in the MOL block format.
             - If the initial conversion fails, it attempts to create the molecule without sanitization.
-            - The resulting molecule is standardized before converting to SMILES.
+            - Returns None for an empty or unparsable MOL block.
             - Uses RDKit for molecule manipulation and conversion.
         """
         if molblock is None and url is None:
@@ -279,6 +289,8 @@ class ConversionMixin:
         # https://github.com/rdkit/rdkit/issues/1361
         def fix_MolBlock(mol_block):
             parts = mol_block.split("\n")
+            if len(parts) < 4 or not parts[3].strip():
+                return mol_block  # no counts line, RDKit will reject it
             count_line = parts[3].replace("v2000", "V2000").replace("v3000", "V3000")
 
             change_was_made = True
@@ -306,6 +318,8 @@ class ConversionMixin:
 
             return "\n".join(parts)
 
+        if not molblock:
+            return None
         molblock = fix_MolBlock(molblock)
         mol = Chem.MolFromMolBlock(molblock)
         if not mol:

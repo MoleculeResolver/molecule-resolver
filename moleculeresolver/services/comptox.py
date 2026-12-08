@@ -92,6 +92,9 @@ def get_molecule_from_CompTox(
                         f"https://comptox.epa.gov/dashboard-api/ccdapp2/chemical-synonym/search/by-dtxsid?id={urllib.parse.quote(temp_dtxsid)}"
                     )
 
+                    if details_result is None or synonyms_result is None:
+                        return None
+
                     temp_SMILES = regex.findall(
                         r'smiles\s*:\s*"(.*?)"', details_result
                     )
@@ -310,7 +313,10 @@ def get_molecules_from_CompTox_batchmode(
                     f"{COMPTOX_URL}status/{job_id}?{resolver.get_CompTox_request_unique_id()}"
                 )
 
-                if poll_response_text.strip().lower() == "true":
+                if (
+                    poll_response_text is not None
+                    and poll_response_text.strip().lower() == "true"
+                ):
                     download_url = f"{COMPTOX_URL}content/{job_id}"
                     break
 
@@ -330,7 +336,9 @@ def get_molecules_from_CompTox_batchmode(
             accepted_status_codes=[202],
         )  # allow_redirects=True)
 
-        download_url = poll_request(post_request_text.strip())
+        download_url = None
+        if post_request_text is not None:
+            download_url = poll_request(post_request_text.strip())
 
         # QC_Level : https://jcheminf.biomedcentral.com/articles/10.1186/s13321-017-0247-6/tables/1
         # 1 Expert curated: highest confidence in accuracy and consistency of unique chemical identifiers
@@ -340,10 +348,12 @@ def get_molecules_from_CompTox_batchmode(
         # 5 Programmatically curated from ACToR or PubChem. Unique chemical identifiers have low confidence and have a single public source
 
         # in some rare occasions, this times out and returns None
+        request_response = None
         if download_url:
             request_response = resolver._resilient_request(
                 download_url, return_response=True
             )
+        if request_response is not None:
             with (
                 tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir,
                 warnings.catch_warnings(),

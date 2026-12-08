@@ -1,7 +1,16 @@
 # Consensus Scoring
 
-`find_single_molecule_crosschecked(..., resolution_mode="consensus")` uses an
-explicit score model for grouped structure candidates.
+`find_single_molecule_crosschecked` uses an explicit score model for grouped
+structure candidates whenever `try_to_choose_best_structure=True` (the default).
+
+## Resolution Modes
+
+- `"consensus"` (default): keep the structure groups with the most crosschecks and
+  pick among them with the score below.
+- `"strict_isomer"`: as `"consensus"`, but only structure groups whose
+  stereochemistry is confirmed by an OPSIN name match are kept; if none is left,
+  the result is `None`.
+- `"legacy"`: deprecated alias of `"consensus"`; it raises a `DeprecationWarning`.
 
 ## Score Components
 

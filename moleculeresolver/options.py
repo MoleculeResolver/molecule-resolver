@@ -15,4 +15,5 @@ _MATCH_COLLECTOR: ContextVar[Optional[list]] = ContextVar(
     "moleculeresolver_match_collector", default=None
 )
 
-ResolutionMode = Literal["legacy", "consensus", "strict_isomer"]
+# "legacy" is deprecated: it is an alias of "consensus"
+ResolutionMode = Literal["consensus", "strict_isomer", "legacy"]

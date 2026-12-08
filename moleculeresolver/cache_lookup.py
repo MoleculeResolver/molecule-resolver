@@ -2,7 +2,16 @@
 
 from contextlib import contextmanager
 from typing import Generator, Optional
+import warnings
+
+from moleculeresolver.errors import TransientServiceError  # noqa: F401 - re-exported
 from moleculeresolver.molecule import Molecule
+
+
+def _fold_ascii_case(text: str) -> str:
+    """Lower-case ASCII letters only, as SQLite's NOCASE collation does."""
+    return "".join(c.lower() if c.isascii() else c for c in text)
+
 
 class MoleculeCacheMixin:
     """Mixin for MoleculeResolver: reading from and writing to the molecule cache."""
@@ -47,7 +56,15 @@ class MoleculeCacheMixin:
             yield entry_available, molecules
         else:
             molecules = []
-            yield entry_available, molecules
+            try:
+                yield entry_available, molecules
+            except TransientServiceError as error:
+                warnings.warn(
+                    f"{service} could not answer the {identifier_mode} query "
+                    f"{identifier!r}, it is tried again next time: {error}"
+                )
+                molecules.clear()
+                return
             for molecule in molecules:
                 molecule.identifier = identifier
 
@@ -57,7 +74,10 @@ class MoleculeCacheMixin:
             elif service == "cir" and "CIR_is_down" in self._message_slugs_shown:
                 should_save = False
 
-            if should_save:
+            # another thread may have saved the same query in the meantime
+            if should_save and not self.molecule_cache.exists(
+                service, identifier_mode, identifier
+            ):
                 self.molecule_cache.save(
                     service,
                     identifier_mode,
@@ -120,9 +140,16 @@ class MoleculeCacheMixin:
         yield identifiers_to_search, indices_of_identifiers_to_search, results
         identifiers_to_save = []
         molecules_to_save = []
+        identifiers_saved = set()
         for molecule_index, identifier in zip(
             indices_of_identifiers_to_search, identifiers_to_search, strict=True
         ):
+            # an identifier asked for several times is saved once; names are
+            # matched case-insensitively, so "water" and "Water" are one entry
+            key = _fold_ascii_case(identifier) if identifier_mode == "name" else identifier
+            if key in identifiers_saved:
+                continue
+            identifiers_saved.add(key)
             molecules = results[molecule_index]
             if molecules:
                 for molecule in molecules:

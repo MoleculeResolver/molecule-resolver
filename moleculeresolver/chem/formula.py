@@ -2,6 +2,8 @@
 
 from functools import cache
 from typing import Optional, Union
+
+import regex
 from rdkit import Chem
 from rdkit.Chem import Descriptors
 from rdkit.Chem import rdMolDescriptors
@@ -9,7 +11,6 @@ from rdkit.Chem import rdMolDescriptors
 class FormulaMixin:
     """Mixin for MoleculeResolver: molecular formula parsing and formula, charge and mass checks."""
 
-    @cache
     def formula_to_dictionary(
         self, formula: str, allow_duplicate_atoms: Optional[bool] = True
     ) -> dict[str, Union[int, float]]:
@@ -41,6 +42,14 @@ class FormulaMixin:
             - Uses recursion to handle nested structures in the formula.
             - Caches results for improved performance on repeated calls with the same formula.
         """
+        # the parsed result is cached, so hand out a copy the caller may change
+        return dict(self._formula_to_dictionary(formula, allow_duplicate_atoms))
+
+    @cache
+    def _formula_to_dictionary(
+        self, formula: str, allow_duplicate_atoms: Optional[bool] = True
+    ) -> dict[str, Union[int, float]]:
+        """Cached implementation of formula_to_dictionary; do not change its result."""
 
         def merge_dictionaries(
             d1: dict[str, Union[int, float]],
@@ -62,15 +71,24 @@ class FormulaMixin:
 
         d = {}
         if "*" in formula:
-            for formula_part in formula.split("*"):  # for hydrates and solvates
-                temp_d = self.formula_to_dictionary(formula_part)
-                d = merge_dictionaries(d, temp_d)
-                return d
+            # hydrates and solvates, e.g. CuSO4*5H2O: each part may have a leading coefficient
+            for formula_part in formula.split("*"):
+                coefficient, part = regex.match(
+                    r"^\s*(\d+(?:\.\d+)?)?\s*(.*?)\s*$", formula_part
+                ).groups()
+                d = merge_dictionaries(
+                    d,
+                    self._formula_to_dictionary(part, allow_duplicate_atoms),
+                    cast_multiplier(coefficient or ""),
+                )
+            formula = ""
 
         formula = formula.replace("[", "(").replace("{", "(")
         formula = formula.replace("]", ")").replace("}", ")")
         brackets_match = self.formula_bracket_group_regex_compiled.search(formula)
-        if brackets_match:
+        if not formula:
+            pass
+        elif brackets_match:
             rest_of_formula = (
                 formula[0 : brackets_match.span()[0]]
                 + formula[brackets_match.span()[1] :]
@@ -78,8 +96,8 @@ class FormulaMixin:
             bracket_content = brackets_match.groups()[0][1:-1]
             bracket_multiplier = cast_multiplier(brackets_match.groups()[1])
             d = merge_dictionaries(
-                self.formula_to_dictionary(rest_of_formula, allow_duplicate_atoms),
-                self.formula_to_dictionary(bracket_content, allow_duplicate_atoms),
+                self._formula_to_dictionary(rest_of_formula, allow_duplicate_atoms),
+                self._formula_to_dictionary(bracket_content, allow_duplicate_atoms),
                 bracket_multiplier,
             )
         else:
@@ -141,7 +159,7 @@ class FormulaMixin:
         """
 
         if isinstance(mol_or_dictionary, dict):
-            temp = mol_or_dictionary
+            temp = dict(mol_or_dictionary)  # entries are popped below
         else:
             mol = Chem.AddHs(mol_or_dictionary)
             temp = {}

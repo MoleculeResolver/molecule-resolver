@@ -89,14 +89,15 @@ def get_molecule_from_NIST(
             )
 
             mode_used = mode
+            query = identifier
             if mode == "smiles":
-                identifier = resolver.SMILES_to_InChI(
-                    resolver.standardize_SMILES(identifier)
-                )
+                query = resolver.SMILES_to_InChI(resolver.standardize_SMILES(identifier))
 
-            response_text = resolver._resilient_request(
-                f'https://webbook.nist.gov/cgi/cbook.cgi?{urllib.parse.quote(nist_modes[mode])}={urllib.parse.quote(identifier, safe="")}'
-            )
+            response_text = None
+            if query:
+                response_text = resolver._resilient_request(
+                    f'https://webbook.nist.gov/cgi/cbook.cgi?{urllib.parse.quote(nist_modes[mode])}={urllib.parse.quote(query, safe="")}'
+                )
 
             def parse_molecule(temp_content):
                 items = resolver.parse_items_from_html(
@@ -150,12 +151,7 @@ def get_molecule_from_NIST(
                 CAS = resolver.filter_and_sort_CAS(CAS)
                 SMILES = resolver.InChI_to_SMILES(inchi)
 
-                if resolver.check_SMILES(
-                    SMILES,
-                    required_formula,
-                    required_charge,
-                    required_structure_type,
-                ):
+                if resolver.check_SMILES(SMILES, None, None, None):
                     molecules.append(
                         Molecule(
                             SMILES,
@@ -199,13 +195,7 @@ def get_molecule_from_NIST(
                         ids = regex.findall(NIST_Webbook_ID_regex, response_text)
 
                         for id in ids:
-                            temp_result = resolver.get_molecule_from_NIST(
-                                id,
-                                "cas",
-                                required_formula,
-                                required_charge,
-                                required_structure_type,
-                            )
+                            temp_result = resolver.get_molecule_from_NIST(id, "cas")
                             if temp_result is not None:
                                 temp_result.mode = mode_used
                                 molecules.append(temp_result)
@@ -217,7 +207,7 @@ def get_molecule_from_NIST(
 
 class NISTServiceAdapter(ModeDrivenAdapter):
     name = "nist"
-    supported_modes = ("formula", "name", "cas", "smiles")
+    supported_modes = ("formula", "name", "cas", "inchi", "smiles")
     fetch_method_name = "get_molecule_from_NIST"
 
     def _build_result(self, cmp, mode: str) -> ServiceSearchResult:

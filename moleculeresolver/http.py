@@ -1,9 +1,10 @@
 """HTTP session handling and resilient requests."""
 
 import requests
+
+from moleculeresolver.errors import ServiceRequestError
 import time
 from typing import Any, Optional, Union
-import traceback
 import ssl
 import urllib3
 
@@ -188,19 +189,23 @@ class HttpMixin:
             return_response (Optional[bool]): If True, return the full response object instead of the text. Defaults to False.
 
         Returns:
-            Optional[str]: The response text if successful, or None if the request failed.
+            Optional[str]: The response text (or the response, see return_response) for an
+            accepted status code, or None for a rejected one, i.e. a legitimate "not found".
 
         Raises:
             ValueError: If an invalid request_type is provided.
-            requests.exceptions.ConnectionError: If connection errors persist after maximum retries.
+            requests.exceptions.ConnectionError: If connection errors persist after maximum
+                retries, or the last status code is one of offline_status_codes.
+            ServiceRequestError: If the request still fails after the retries (timeouts or
+                status codes that are neither accepted nor rejected).
 
         Notes:
             - Automatically sets a user agent if not provided in the headers.
             - Uses different sessions for CompTox and other services.
             - Implements exponential backoff for retries.
         """
-        if not kwargs:
-            kwargs = {}
+        # copied, as the timeout and user-agent are added below
+        kwargs = dict(kwargs) if kwargs else {}
 
         if request_type not in ["get", "post"]:
             raise ValueError("The request_type must be either 'get' or 'post'.")
@@ -211,7 +216,7 @@ class HttpMixin:
         headers = {}
         user_agent_is_set = False
         if "headers" in kwargs:
-            headers = kwargs["headers"]
+            headers = dict(kwargs["headers"])
             user_agent_is_set = "user-agent" in [key.lower() for key in headers.keys()]
 
         if user_agent_is_set is False:
@@ -265,20 +270,23 @@ class HttpMixin:
                     if isinstance(error, requests.exceptions.ConnectionError):
                         raise error
 
-                    if response.status_code in offline_status_codes:
+                    if (
+                        response is not None
+                        and response.status_code in offline_status_codes
+                    ):
                         raise requests.exceptions.ConnectionError(
                             "The service is probably offline."
                         )
 
+                    # a failed request is an error, not a "not found"
                     printable_kwargs = self._redact_request_kwargs(kwargs)
-                    if response is not None:
-                        print(
-                            f"ERROR ocurred during request to:\n{url}\n{printable_kwargs}\n HTTP request status code: {response.status_code}\n"
-                        )
+                    status_code = response.status_code if response is not None else None
+                    if status_code is not None:
+                        reason = f"HTTP status code: {status_code}"
                     else:
-                        print(
-                            f"ERROR ocurred during request to:\n{url}\n{printable_kwargs}\n",
-                            traceback.format_exc(),
-                        )
-
-                    return None
+                        reason = f"{type(error).__name__}: {error}"
+                    raise ServiceRequestError(
+                        f"Request failed after {n_try} tries: {url} {printable_kwargs} ({reason})",
+                        url=url,
+                        status_code=status_code,
+                    ) from error

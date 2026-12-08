@@ -71,7 +71,8 @@ def _get_molecules_from_CTS_lite(
         )
 
     for identifier_index, result in zip(indices_to_search, response, strict=True):
-        if result["query"] != identifiers[identifier_index]:
+        # CTS-Lite echoes the query with surrounding whitespace removed
+        if result["query"].strip() != identifiers[identifier_index].strip():
             raise RuntimeError("CTS-Lite returned results in a different order.")
 
         if not result["found_match"] or not result["matches"]:
@@ -96,11 +97,14 @@ def _get_molecules_from_CTS_lite(
             if match["compound_name"] and "|" not in match["compound_name"]:
                 synonyms = resolver.filter_and_sort_synonyms([match["compound_name"]])
 
+            # a CAS query that matched is the CAS number of the match
+            CAS = [identifiers[identifier_index].strip()] if mode == "cas" else []
+
             molecules.append(
                 Molecule(
                     SMILES,
                     synonyms,
-                    [],
+                    CAS,
                     f"pubchem cid: {match['identifier']}{match_info}",
                     mode,
                     "cts",

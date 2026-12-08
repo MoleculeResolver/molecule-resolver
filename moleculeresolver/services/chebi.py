@@ -6,6 +6,8 @@ bound to it as methods of the same name.
 
 import json
 from typing import Optional
+import urllib.parse
+
 from moleculeresolver.molecule import Molecule
 from moleculeresolver.services.base import ModeDrivenAdapter, ServiceSearchResult
 
@@ -83,20 +85,15 @@ def get_molecule_from_ChEBI(
                         ]
                     }
                 }
-                if mode == "formula":
-                    {
-                        "formula_specification": {
-                            "and_specification": [{"term": identifier}]
-                        }
-                    }
                 search_response_text = resolver._resilient_request(
                     f"{ChEBI_ENDPOINT}/advanced_search/?three_star_only=false&has_structure=true&page=1&size=1&download=false",
                     request_type="post",
                     json=data,
                 )
             else:
+                quoted_SMILES = urllib.parse.quote(identifier, safe="")
                 search_response_text = resolver._resilient_request(
-                    f"{ChEBI_ENDPOINT}/structure_search/?smiles=CCO&search_type=similarity&similarity=1&three_star_only=false&page=1&size=3&download=false"
+                    f"{ChEBI_ENDPOINT}/structure_search/?smiles={quoted_SMILES}&search_type=similarity&similarity=1&three_star_only=false&page=1&size=3&download=false"
                 )
 
             if not search_response_text:
@@ -111,6 +108,8 @@ def get_molecule_from_ChEBI(
                 entity_response_text = resolver._resilient_request(
                     f"{ChEBI_ENDPOINT}/compound/{ChEBI_ID}/?format=json"
                 )
+                if entity_response_text is None:
+                    return None
                 entity = json.loads(entity_response_text)
                 SMILES = entity["default_structure"]["smiles"]
                 synonyms = []
