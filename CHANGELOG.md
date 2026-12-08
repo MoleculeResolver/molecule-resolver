@@ -17,6 +17,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   It keeps every match of every service, groups them by structure once, and picks
   the structure supported by the most services. See `docs/search_strategy.md`.
 
+### Changed
+
+- `moleculeresolver.py` is split into modules: helpers into mixins (`http`,
+  `cache_lookup`, `validation`, `names`, `chem/*`, `resolution/*`) and one module
+  per service in `services/`, holding its functions and its adapter. Supported modes
+  and batch support are now declared on the service adapters. The public API of
+  `MoleculeResolver` is unchanged; the old `services/*_adapter.py` and
+  `services/other_adapters.py` modules still re-export the adapters. See
+  `docs/architecture.md`.
+
 ## [0.8.0] - 2026-10-28
 
 ### Removed
