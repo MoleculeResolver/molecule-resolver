@@ -62,3 +62,39 @@ class ServiceAdapter(ABC):
     ) -> Optional[ServiceSearchResult]:
         """Resolve one identifier/mode pair for this adapter or return None."""
         raise NotImplementedError
+
+
+class ModeDrivenAdapter(ServiceAdapter):
+    """Adapter that calls ``resolver.<fetch_method_name>(identifier, mode, ...)``."""
+
+    fetch_method_name: str
+
+    def _build_result(self, cmp, mode: str) -> ServiceSearchResult:
+        raise NotImplementedError
+
+    def resolve_one(
+        self,
+        resolver,
+        identifier: str,
+        mode: str,
+        required_formula: Optional[str],
+        required_charge: Optional[int],
+        required_structure_type: Optional[str],
+    ) -> Optional[ServiceSearchResult]:
+        if mode not in resolver.supported_modes_by_services[self.name]:
+            return None
+        fetch_method = getattr(resolver, self.fetch_method_name)
+        cmp = fetch_method(
+            identifier,
+            mode,
+            required_formula,
+            required_charge,
+            required_structure_type,
+        )
+        if cmp is not None:
+            return self._build_result(cmp, mode)
+        return None
+
+
+# backward compatible name
+_ModeDrivenAdapter = ModeDrivenAdapter

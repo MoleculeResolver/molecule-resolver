@@ -1,0 +1,356 @@
+"""OPSIN (local Java executable).
+
+Service functions take the MoleculeResolver as first argument and are
+bound to it as methods of the same name.
+"""
+
+from contextlib import closing
+from functools import cache
+import json
+import os
+import subprocess
+import tempfile
+from typing import Any, Optional
+import urllib.parse
+import uuid
+import warnings
+from moleculeresolver.molecule import Molecule
+from moleculeresolver.services.base import ServiceAdapter, ServiceSearchResult
+
+
+@cache
+def _get_and_run_OPSIN_executable(
+    resolver, names: tuple[str], allow_uninterpretable_stereo: Optional[bool] = False
+) -> list[Optional[str]]:
+
+    if not resolver._java_path:
+        raise FileNotFoundError(
+            "The java installation could not be found. Either it is not installed or its location has not been added to the path environment variable."
+        )
+
+    if not resolver._OPSIN_executable_path or not os.path.exists(
+        resolver._OPSIN_executable_path
+    ):
+
+        # get bundled version
+        possible_OPSIN_executables = sorted(
+            [
+                f
+                for f in os.listdir(resolver._module_path)
+                if f.startswith("opsin") and f.endswith(".jar")
+            ]
+        )
+        if possible_OPSIN_executables:
+            resolver._OPSIN_executable_path = os.path.join(
+                resolver._module_path, possible_OPSIN_executables[-1]
+            )
+
+        # update_OPSIN_executable
+        response_text = resolver._resilient_request(
+            "https://api.github.com/repos/dan2097/opsin/releases/latest",
+            rejected_status_codes=[403, 404],
+        )
+
+        if response_text:
+            temp = json.loads(response_text)
+
+            for asset in temp["assets"]:
+                new_filename = asset["name"]
+                if new_filename.startswith("opsin-cli") and new_filename.endswith(
+                    ".jar"
+                ):
+
+                    download_url = asset["browser_download_url"]
+                    new_filename = download_url.split("/")[-1]
+                    if resolver._OPSIN_executable_path:
+                        if not resolver._OPSIN_executable_path.endswith(new_filename):
+                            os.remove(resolver._OPSIN_executable_path)
+                            resolver._OPSIN_executable_path = None
+
+                    if not resolver._OPSIN_executable_path:
+                        resolver._OPSIN_executable_path = os.path.join(
+                            resolver._module_path, new_filename
+                        )
+                        with closing(urllib.request.urlopen(download_url)) as r:
+                            with open(resolver._OPSIN_executable_path, "wb") as f:
+                                for chunk in r:
+                                    f.write(chunk)
+                    break
+        else:
+            if "OPSIN_executable_not_available" not in resolver._message_slugs_shown:
+                resolver._message_slugs_shown.append("OPSIN_executable_not_available")
+                warnings.warn(
+                    "The newest version of the OPSIN executable could not be downloaded, "
+                    "the version shipped with MoleculeResolver will be used instead."
+                )
+
+    # execute opsin
+    if resolver._OPSIN_tempfolder is None or not os.path.exists(
+        resolver._OPSIN_tempfolder.name
+    ):
+        resolver._OPSIN_tempfolder = tempfile.TemporaryDirectory(
+            prefix="OPSIN_tempfolder_", ignore_cleanup_errors=True
+        )
+
+    unique_id = str(uuid.uuid4())  # needed for multiple runs in parallel
+    input_file = os.path.join(resolver._OPSIN_tempfolder.name, f"input_{unique_id}.txt")
+    with open(input_file, "w", encoding="utf8") as f:
+        f.write("\n".join(names))
+
+    # in the future adding the parameter -s would allow getting more structures if the stereo information opsin cannot interpret can be ignored
+    cmd = [
+        resolver._java_path,
+        "-jar",
+        resolver._OPSIN_executable_path,
+        "-osmi",
+        f"input_{unique_id}.txt",
+        f"output_{unique_id}.txt",
+    ]
+
+    if allow_uninterpretable_stereo:
+        cmd.insert(4, "--allowUninterpretableStereo")
+
+    _ = subprocess.run(
+        cmd,
+        capture_output=True,
+        cwd=resolver._OPSIN_tempfolder.name,
+    )
+
+    with open(
+        os.path.join(resolver._OPSIN_tempfolder.name, f"output_{unique_id}.txt"), "r"
+    ) as f:
+        output = f.read()
+
+    output_values = output.split("\n")
+    # I don't know in what situations, but in some OPSIN adds an empty line at the end of the output file.
+    if len(output_values) == len(names) + 1 and output_values[-1] == "":
+        output_values = output_values[:-1]
+
+    SMILES = [value.strip() for value in output_values]
+    if len(SMILES) != len(names):
+        raise RuntimeError(
+            "There was a problem parsing the OPSIN offline output file."
+        )
+
+    return SMILES
+
+
+
+def get_molecule_from_OPSIN(
+    resolver,
+    name: str,
+    required_formula: Optional[str] = None,
+    required_charge: Optional[int] = None,
+    required_structure_type: Optional[str] = None,
+    allow_warnings: Optional[bool] = False,
+) -> Optional[Molecule]:
+    """
+    Retrieve a molecule from OPSIN based on its name.
+
+    Queries the OPSIN (Open Parser for Systematic IUPAC Nomenclature) service
+    to convert a chemical name into a molecular structure, with optional constraints.
+
+    Args:
+        name (str): The chemical name to be converted to a molecular structure.
+        required_formula (Optional[str]): The expected molecular formula.
+        required_charge (Optional[int]): The expected molecular charge.
+        required_structure_type (Optional[str]): The expected structure type.
+        allow_warnings (Optional[bool]): If True, accept results with warnings.
+
+    Returns:
+        Optional[Molecule]: A Molecule object if successful, None otherwise.
+
+    Notes:
+        - Checks the molecule cache before querying OPSIN.
+        - Uses a resilient request method to handle potential network issues.
+        - The SMILES string returned by OPSIN is checked against the required parameters.
+        - If the SMILES check fails, it attempts to convert the InChI to SMILES.
+        - Standardizes the SMILES string before creating the Molecule object.
+        - Any warnings from OPSIN are included in the Molecule's additional_information.
+        - The result is filtered and combined with other results before being returned.
+        - If no valid molecule is found, the method returns None.
+    """
+    SMILES = None
+    additional_information = ""
+    resolver._check_parameters(
+        required_formulas=required_formula,
+        required_charges=required_charge,
+        required_structure_types=required_structure_type,
+        services="opsin",
+    )
+
+    with resolver.query_molecule_cache("opsin", "name", name) as (
+        entry_available,
+        molecules,
+    ):
+        if not entry_available:
+            response_text = resolver._resilient_request(
+                f"https://www.ebi.ac.uk/opsin/ws/{urllib.parse.quote(name)}.json"
+            )
+
+            if response_text is not None:
+                temp = json.loads(response_text)
+                if temp["status"] == "SUCCESS" or (
+                    allow_warnings and temp["status"] == "WARNING"
+                ):
+                    if resolver.check_SMILES(
+                        temp["smiles"],
+                        required_formula,
+                        required_charge,
+                        required_structure_type,
+                    ):
+                        SMILES = temp["smiles"]
+                    else:
+                        SMILES_from_InChI = resolver.InChI_to_SMILES(temp["inchi"])
+                        if resolver.check_SMILES(
+                            SMILES_from_InChI,
+                            required_formula,
+                            required_charge,
+                            required_structure_type,
+                        ):
+                            SMILES = SMILES_from_InChI
+
+                    if "warnings" in temp:
+                        additional_information = "WARNINGS: " + ", ".join(
+                            temp["warnings"]
+                        )
+
+            else:
+                # fall back to offline OPSIN
+                SMILES = resolver._get_and_run_OPSIN_executable(
+                    (name,), allow_uninterpretable_stereo=allow_warnings
+                )
+                additional_information = (
+                    ("allow_uninterpretable_stereo" if allow_warnings else ""),
+                )
+                if SMILES:
+                    SMILES = SMILES[0]
+
+            if SMILES:
+                molecules.append(
+                    Molecule(
+                        SMILES,
+                        synonyms=[name],
+                        service="opsin",
+                        mode="name",
+                        additional_information=additional_information,
+                    )
+                )
+
+    return resolver.filter_and_combine_molecules(
+        molecules,
+        required_formula,
+        required_charge,
+        required_structure_type,
+    )
+
+
+
+def get_molecule_from_OPSIN_batchmode(
+    resolver, names: list[str], allow_uninterpretable_stereo: Optional[bool] = False
+) -> list[Optional[list[Molecule]]]:
+    """
+    Convert a batch of chemical names to molecules using OPSIN in offline mode.
+
+    Uses OPSIN to convert a list of chemical names to molecular structures in batch mode.
+
+    Args:
+        names (list[str]): A list of chemical names to be converted.
+        allow_uninterpretable_stereo (Optional[bool]): Allows OPSIN to ignore uninterpretable stereochemistry.
+
+    Returns:
+        list[Optional[list[Molecule]]]: A list where each element corresponds to an input
+        identifier. Each element is either a list of Molecule objects (if found) or
+        None (if not found or invalid).
+
+    Raises:
+        FileNotFoundError: If the Java installation could not be found.
+        RuntimeError: If there was a problem parsing the OPSIN offline output file.
+
+    Notes:
+        - Checks a cache for previously processed molecules.
+        - Downloads the latest version of OPSIN if not already present.
+        - Runs OPSIN in offline mode using Java, processing all names in a single batch.
+        - Standardizes the SMILES strings returned by OPSIN.
+        - Uses a temporary directory for OPSIN operations, cleaned up after use.
+    """
+    resolver._check_parameters(
+        identifiers=names,
+        modes="name",
+        services="opsin",
+        context="get_molecules_batch",
+    )
+
+    if not resolver._java_path:
+        raise FileNotFoundError(
+            "The java installation could not be found. Either it is not installed or its location has not been added to the path environment variable."
+        )
+
+    with resolver.query_molecule_cache_batchmode("opsin", "name", names) as (
+        identifiers_to_search,
+        indices_of_identifiers_to_search,
+        results,
+    ):
+        if len(identifiers_to_search) == 0:
+            return results
+
+        SMILES = resolver._get_and_run_OPSIN_executable(
+            tuple(identifiers_to_search), allow_uninterpretable_stereo
+        )
+
+        for molecule_index, name, smi in zip(
+            indices_of_identifiers_to_search,
+            identifiers_to_search,
+            SMILES,
+            strict=True,
+        ):
+            if smi:
+                results[molecule_index] = [
+                    Molecule(
+                        SMILES=smi,
+                        synonyms=[name],
+                        mode="name",
+                        service="opsin",
+                        identifier=name,
+                        additional_information=(
+                            "allow_uninterpretable_stereo"
+                            if allow_uninterpretable_stereo
+                            else ""
+                        ),
+                    )
+                ]
+
+        return results
+
+
+class OPSINServiceAdapter(ServiceAdapter):
+    name = "opsin"
+
+    def resolve_one(
+        self,
+        resolver,
+        identifier: str,
+        mode: str,
+        required_formula: Optional[str],
+        required_charge: Optional[int],
+        required_structure_type: Optional[str],
+    ) -> Optional[ServiceSearchResult]:
+        if mode not in resolver.supported_modes_by_services[self.name]:
+            return None
+        cmp = resolver.get_molecule_from_OPSIN(
+            identifier,
+            required_formula,
+            required_charge,
+            required_structure_type,
+        )
+        if cmp is None:
+            return None
+        return ServiceSearchResult(
+            molecule=cmp,
+            mode_used=mode,
+            identifier_used=cmp.identifier,
+            additional_information=cmp.additional_information,
+            current_service=self.name,
+            synonyms=list(cmp.synonyms),
+            cas=set(),
+        )
