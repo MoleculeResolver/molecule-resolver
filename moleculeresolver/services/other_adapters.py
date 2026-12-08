@@ -99,6 +99,22 @@ class CompToxServiceAdapter(_ModeDrivenAdapter):
         )
 
 
+class ChEMBLServiceAdapter(_ModeDrivenAdapter):
+    name = "chembl"
+    fetch_method_name = "get_molecule_from_ChEMBL"
+
+    def _build_result(self, cmp, mode: str) -> ServiceSearchResult:
+        return ServiceSearchResult(
+            molecule=cmp,
+            mode_used=cmp.mode,
+            identifier_used=cmp.identifier,
+            additional_information=f"{cmp.service} id: {cmp.additional_information}",
+            current_service=self.name,
+            synonyms=list(cmp.synonyms),
+            cas=set(cmp.CAS),
+        )
+
+
 class ChemeoServiceAdapter(_ModeDrivenAdapter):
     name = "chemeo"
     fetch_method_name = "get_molecule_from_Chemeo"

@@ -4,6 +4,7 @@ from .opsin_adapter import OPSINServiceAdapter
 from .other_adapters import (
     CASRegistryServiceAdapter,
     ChEBIServiceAdapter,
+    ChEMBLServiceAdapter,
     ChemeoServiceAdapter,
     CTSServiceAdapter,
     CompToxServiceAdapter,
@@ -17,6 +18,7 @@ __all__ = [
     "CASRegistryServiceAdapter",
     "CIRServiceAdapter",
     "ChEBIServiceAdapter",
+    "ChEMBLServiceAdapter",
     "ChemeoServiceAdapter",
     "CTSServiceAdapter",
     "CompToxServiceAdapter",

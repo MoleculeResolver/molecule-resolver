@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- ChEMBL as a service (`chembl`): `get_molecule_from_ChEMBL` resolves names (exact
+  match on preferred name and synonyms), SMILES and InChIKeys through the public
+  ChEMBL REST API.
+- `search_strategy="all_matches"` for `find_single_molecule`,
+  `find_single_molecule_crosschecked` and `find_multiple_molecules_parallelized`.
+  It keeps every match of every service, groups them by structure once, and picks
+  the structure supported by the most services. See `docs/search_strategy.md`.
+
 ## [0.8.0] - 2026-10-28
 
 ### Removed

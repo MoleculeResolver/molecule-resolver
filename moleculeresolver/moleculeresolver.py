@@ -1,6 +1,7 @@
 import collections
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+from contextvars import ContextVar
 import copy
 from datetime import datetime
 from functools import cache
@@ -18,7 +19,7 @@ from types import SimpleNamespace
 from typing import Any, Generator, Literal, Optional, Union
 import traceback
 import unicodedata
-import urllib
+import urllib.parse
 import uuid
 import warnings
 import ssl
@@ -52,6 +53,7 @@ from moleculeresolver.services import (
     CIRServiceAdapter,
     CTSServiceAdapter,
     ChEBIServiceAdapter,
+    ChEMBLServiceAdapter,
     ChemeoServiceAdapter,
     CompToxServiceAdapter,
     NISTServiceAdapter,
@@ -62,7 +64,16 @@ from moleculeresolver.services import (
     ServiceSearchResult,
 )
 
-SearchStrategy = Literal["first_hit", "exhaustive"]
+SearchStrategy = Literal["first_hit", "exhaustive", "all_matches"]
+_SEARCH_STRATEGIES = ("first_hit", "exhaustive", "all_matches")
+
+# When set, filter_and_combine_molecules() also records every molecule that
+# passed the filters, before they are reduced to a single one. This is how the
+# "all_matches" strategy sees all matches of a provider without every provider
+# method having to return them. A ContextVar keeps threads independent.
+_MATCH_COLLECTOR: ContextVar[Optional[list]] = ContextVar(
+    "moleculeresolver_match_collector", default=None
+)
 ResolutionMode = Literal["legacy", "consensus", "strict_isomer"]
 
 
@@ -342,6 +353,7 @@ class MoleculeResolver:
         self.supported_modes_by_services = {
             "cas_registry": ["name", "smiles", "inchi", "cas"],
             "chebi": ["name", "cas", "formula", "smiles", "inchi", "inchikey"],
+            "chembl": ["name", "smiles", "inchikey"],
             "chemeo": ["name", "cas", "smiles", "inchi", "inchikey"],
             "cir": ["formula", "name", "cas", "smiles", "inchi", "inchikey"],
             "comptox": ["name", "cas", "inchikey"],
@@ -506,6 +518,7 @@ class MoleculeResolver:
         adapters = [
             CASRegistryServiceAdapter(),
             ChEBIServiceAdapter(),
+            ChEMBLServiceAdapter(),
             ChemeoServiceAdapter(),
             CIRServiceAdapter(),
             CompToxServiceAdapter(),
@@ -1368,11 +1381,99 @@ class MoleculeResolver:
         search_strategy: SearchStrategy,
     ) -> list[tuple[str, str]]:
         """Expand identifier/mode pairs for single-molecule search strategies."""
-        if search_strategy not in {"first_hit", "exhaustive"}:
+        if search_strategy not in _SEARCH_STRATEGIES:
             raise ValueError(
-                "search_strategy can only be one of: 'first_hit', 'exhaustive'."
+                "search_strategy can only be one of: 'first_hit', 'exhaustive', 'all_matches'."
             )
         return list(zip(flattened_identifiers, flattened_modes, strict=True))
+
+    def _collect_all_matches(
+        self,
+        service: str,
+        identifier_mode_pairs: list[tuple[str, str]],
+        required_formula: Optional[str],
+        required_charge: Optional[int],
+        required_structure_type: Optional[str],
+    ) -> list[dict[str, Any]]:
+        """
+        Collect every match one service returns, not only its best one.
+
+        Runs the service adapter for each identifier/mode pair and records all
+        molecules that passed the formula/charge/structure filters. Matches of the
+        same structure are merged per service (synonyms and CAS are united), so
+        each service contributes at most one candidate per structure.
+
+        Returns:
+            list[dict[str, Any]]: Candidates in the payload of
+            `_service_result_to_exhaustive_candidate`, plus "provider_rank" (0 is the
+            service's first match for the identifier that ranked it best).
+        """
+        adapter = self._service_adapters.get(service)
+        if adapter is None:
+            return []
+
+        candidates: dict[str, dict[str, Any]] = {}
+        for identifier, mode in identifier_mode_pairs:
+            matches: list[Molecule] = []
+            token = _MATCH_COLLECTOR.set(matches)
+            try:
+                adapter.resolve_one(
+                    self,
+                    identifier,
+                    mode,
+                    required_formula,
+                    required_charge,
+                    required_structure_type,
+                )
+            finally:
+                _MATCH_COLLECTOR.reset(token)
+
+            rank = 0
+            ranked_here = set()
+            for molecule in matches:
+                if not molecule.SMILES:
+                    continue
+                key = self.standardize_SMILES(molecule.SMILES)
+                if not key or key in ranked_here:
+                    continue
+                ranked_here.add(key)
+
+                synonyms = list(molecule.synonyms or [])
+                cas = set(molecule.CAS or [])
+                if key in candidates:
+                    candidate = candidates[key]
+                    candidate["synonyms"] = list(
+                        dict.fromkeys(candidate["synonyms"] + synonyms)
+                    )
+                    candidate["CAS"] |= cas
+                    candidate["provider_rank"] = min(candidate["provider_rank"], rank)
+                else:
+                    candidates[key] = {
+                        "SMILES": key,
+                        "synonyms": synonyms,
+                        "CAS": cas,
+                        "additional_information": f"{service} id: {molecule.additional_information}",
+                        "mode_used": molecule.mode or mode,
+                        "identifier_used": identifier,
+                        "service": service,
+                        "cas_is_authoritative": service == "cas_registry",
+                        "provider_rank": rank,
+                    }
+                rank += 1
+        return list(candidates.values())
+
+    @staticmethod
+    def _collapse_molecules_by_service(molecules: list[Molecule]) -> list[Molecule]:
+        """Keep one molecule per service, uniting synonyms and CAS numbers."""
+        by_service: dict[str, Molecule] = {}
+        for molecule in molecules:
+            kept = by_service.get(molecule.service)
+            if kept is None:
+                by_service[molecule.service] = molecule
+                continue
+            kept.synonyms = list(dict.fromkeys(kept.synonyms + molecule.synonyms))
+            kept.CAS = list(dict.fromkeys(kept.CAS + molecule.CAS))
+        return list(by_service.values())
 
     def _resolve_single_service_candidate(
         self,
@@ -2604,6 +2705,10 @@ class MoleculeResolver:
 
         if not filtered_molecules:
             return None
+
+        collector = _MATCH_COLLECTOR.get()
+        if collector is not None:
+            collector.extend(filtered_molecules)
 
         grouped_molecules = self.group_molecules_by_structure(filtered_molecules)
 
@@ -5048,6 +5153,126 @@ class MoleculeResolver:
                         service="chebi",
                     )
                     molecules.append(molecule)
+
+        return self.filter_and_combine_molecules(
+            molecules,
+            required_formula,
+            required_charge,
+            required_structure_type,
+        )
+
+    def get_molecule_from_ChEMBL(
+        self,
+        identifier: str,
+        mode: str,
+        required_formula: Optional[str] = None,
+        required_charge: Optional[int] = None,
+        required_structure_type: Optional[str] = None,
+    ) -> Optional[Molecule]:
+        """
+        Retrieve a molecule from ChEMBL based on the provided identifier and mode.
+
+        Uses the public ChEMBL REST API (no API key needed). Names are matched
+        exactly (case-insensitive) against ChEMBL's preferred names and synonyms,
+        so no fuzzy full-text hits are returned.
+
+        Args:
+            identifier (str): The chemical identifier to search for.
+            mode (str): The identifier type: name, smiles or inchikey.
+            required_formula (Optional[str]): The expected molecular formula.
+            required_charge (Optional[int]): The expected molecular charge.
+            required_structure_type (Optional[str]): The expected structure type.
+
+        Returns:
+            Optional[Molecule]: A Molecule object if found and meets all requirements, None otherwise.
+
+        Raises:
+            ValueError: If the input parameters fail validation.
+
+        Notes:
+            - Checks a cache for previously retrieved molecules.
+            - Molecules without a structure (e.g. some biologics) are skipped.
+            - CAS numbers are taken from the synonyms ChEMBL lists for the molecule.
+        """
+        self._check_parameters(
+            identifiers=identifier,
+            modes=mode,
+            required_formulas=required_formula,
+            required_charges=required_charge,
+            required_structure_types=required_structure_type,
+            services="chembl",
+        )
+
+        with self.query_molecule_cache("chembl", mode, identifier) as (
+            entry_available,
+            molecules,
+        ):
+            if not entry_available:
+                endpoint = "https://www.ebi.ac.uk/chembl/api/data/molecule"
+                quoted = urllib.parse.quote(identifier.strip(), safe="")
+
+                # Only the first molecule with a structure is used, so ask for exactly
+                # that and only for the fields that are read. ChEMBL ignores nested
+                # selections such as molecule_structures.canonical_smiles, so the
+                # molfile and InChI inside molecule_structures are still sent.
+                only = (
+                    "only=molecule_chembl_id,pref_name,molecule_structures,"
+                    "molecule_synonyms"
+                )
+                first_with_structure = f"molecule_structures__isnull=false&limit=1&{only}"
+
+                if mode == "inchikey":
+                    urls = [f"{endpoint}/{quoted}.json?{only}"]
+                elif mode == "smiles":
+                    urls = [
+                        f"{endpoint}.json?molecule_structures__canonical_smiles__flexmatch={quoted}&{first_with_structure}"
+                    ]
+                else:
+                    urls = [
+                        f"{endpoint}.json?molecule_synonyms__molecule_synonym__iexact={quoted}&{first_with_structure}",
+                        f"{endpoint}.json?pref_name__iexact={quoted}&{first_with_structure}",
+                    ]
+
+                entities = []
+                for url in urls:
+                    response_text = self._resilient_request(
+                        url, max_retries=3, kwargs={"timeout": 60}
+                    )
+                    if not response_text:
+                        continue
+                    data = json.loads(response_text)
+                    entities = data["molecules"] if "molecules" in data else [data]
+                    if entities:
+                        break
+
+                for entity in entities:
+                    structures = entity.get("molecule_structures") or {}
+                    SMILES = structures.get("canonical_smiles")
+                    if not SMILES or not self.is_valid_SMILES(SMILES):
+                        continue
+
+                    synonyms = [
+                        s["molecule_synonym"]
+                        for s in (entity.get("molecule_synonyms") or [])
+                        if s.get("molecule_synonym")
+                    ]
+                    if entity.get("pref_name"):
+                        synonyms.append(entity["pref_name"])
+                    # the cache does not allow pipe symbols in synonyms
+                    synonyms = [s for s in synonyms if "|" not in s]
+
+                    molecules.append(
+                        Molecule(
+                            SMILES,
+                            self.filter_and_sort_synonyms(synonyms),
+                            self.filter_and_sort_CAS(synonyms),
+                            entity["molecule_chembl_id"],
+                            mode,
+                            service="chembl",
+                            identifier=identifier,
+                        )
+                    )
+                    break
 
         return self.filter_and_combine_molecules(
             molecules,
@@ -8348,7 +8573,10 @@ class MoleculeResolver:
             ignore_exceptions (Optional[bool]): Whether to ignore exceptions during the search. Defaults to False.
 
             search_strategy (str): Search strategy. "first_hit" keeps legacy behavior;
-            "exhaustive" evaluates all identifier/service combinations.
+            "exhaustive" evaluates all identifier/service combinations;
+            "all_matches" also keeps every match of each service (not only its best
+            one), groups all of them by structure once and picks the structure
+            supported by the most services.
             resolution_mode (str): Resolution mode. Included for API consistency and
             future expansion. Accepted values are "legacy", "consensus", "strict_isomer".
 
@@ -8397,7 +8625,17 @@ class MoleculeResolver:
         try:
             for service in services_to_use:
                 current_service = service
-                if search_strategy == "exhaustive":
+                if search_strategy == "all_matches":
+                    exhaustive_candidates.extend(
+                        self._collect_all_matches(
+                            service,
+                            flattened_identifier_mode_pairs,
+                            required_formula,
+                            required_charge,
+                            required_structure_type,
+                        )
+                    )
+                elif search_strategy == "exhaustive":
                     for identifier, mode in flattened_identifier_mode_pairs:
                         adapter_result = self._resolve_identifier_with_adapter(
                             service,
@@ -8436,7 +8674,7 @@ class MoleculeResolver:
                 if search_strategy == "first_hit" and SMILES is not None:
                     break
 
-            if search_strategy == "exhaustive" and exhaustive_candidates:
+            if search_strategy in ("exhaustive", "all_matches") and exhaustive_candidates:
                 grouped_candidates = collections.defaultdict(list)
                 first_index_by_group = {}
                 for i, candidate in enumerate(exhaustive_candidates):
@@ -8453,10 +8691,22 @@ class MoleculeResolver:
                     if standardized not in first_index_by_group:
                         first_index_by_group[standardized] = i
 
+                def support(smi: str) -> int:
+                    group = grouped_candidates[smi]
+                    if search_strategy == "all_matches":
+                        # services agreeing, so one service listing a structure
+                        # under several identifiers does not count twice
+                        return len({c["service"] for c in group})
+                    return len(group)
+
+                def best_provider_rank(smi: str) -> int:
+                    return min(c.get("provider_rank", 0) for c in grouped_candidates[smi])
+
                 best_group_smiles = sorted(
                     grouped_candidates,
                     key=lambda smi: (
-                        len(grouped_candidates[smi]),
+                        support(smi),
+                        -best_provider_rank(smi),
                         -first_index_by_group[smi],
                         len(smi),
                         smi,
@@ -8905,7 +9155,10 @@ class MoleculeResolver:
             try_to_choose_best_structure (Optional[bool]): Whether to attempt to select the best structure. Defaults to True.
             ignore_exceptions (Optional[bool]): Whether to ignore exceptions during search. Defaults to False.
             search_strategy (str): Search strategy. "first_hit" keeps legacy behavior;
-            "exhaustive" evaluates all identifier/service combinations.
+            "exhaustive" evaluates all identifier/service combinations;
+            "all_matches" also keeps every match of each service (not only its best
+            one), groups all of them by structure once and picks the structure
+            supported by the most services.
             resolution_mode (str): Resolution mode. Accepted values are "legacy",
             "consensus", "strict_isomer".
             include_evidence (bool): If True, return ResolutionResult with evidence payload.
@@ -8939,21 +9192,69 @@ class MoleculeResolver:
 
         molecules = []
 
-        for service in services_to_use:
-            molecule = self.find_single_molecule(
-                identifiers=identifiers,
-                modes=modes,
-                required_formula=required_formula,
-                required_charge=required_charge,
-                required_structure_type=required_structure_type,
-                services_to_use=[service],
-                search_iupac_name=search_iupac_name,
-                ignore_exceptions=ignore_exceptions,
-                search_strategy=search_strategy,
-                resolution_mode=resolution_mode,
+        if search_strategy == "all_matches":
+            # take all matches of every service and group them once, instead of
+            # reducing each service to one structure first
+            (
+                flattened_identifiers,
+                flattened_modes,
+                _,
+                _,
+                _,
+            ) = self._check_and_flatten_identifiers_and_modes(identifiers, modes)
+            identifier_mode_pairs = self._expand_identifier_mode_pairs(
+                flattened_identifiers, flattened_modes, search_strategy
             )
+            if required_formula is None and modes.count("formula") == 1:
+                required_formula = identifiers[modes.index("formula")]
 
-            molecules.append(molecule)
+            for service in services_to_use:
+                try:
+                    candidates = self._collect_all_matches(
+                        service,
+                        identifier_mode_pairs,
+                        required_formula,
+                        required_charge,
+                        required_structure_type,
+                    )
+                except Exception:
+                    if not ignore_exceptions:
+                        raise
+                    print()
+                    print("Error with searching for", identifiers, "on", service)
+                    print(traceback.format_exc())
+                    print()
+                    continue
+
+                for candidate in candidates:
+                    molecules.append(
+                        Molecule(
+                            candidate["SMILES"],
+                            candidate["synonyms"],
+                            sorted(candidate["CAS"]),
+                            candidate["additional_information"],
+                            candidate["mode_used"],
+                            candidate["service"],
+                            1,
+                            candidate["identifier_used"],
+                        )
+                    )
+        else:
+            for service in services_to_use:
+                molecule = self.find_single_molecule(
+                    identifiers=identifiers,
+                    modes=modes,
+                    required_formula=required_formula,
+                    required_charge=required_charge,
+                    required_structure_type=required_structure_type,
+                    services_to_use=[service],
+                    search_iupac_name=search_iupac_name,
+                    ignore_exceptions=ignore_exceptions,
+                    search_strategy=search_strategy,
+                    resolution_mode=resolution_mode,
+                )
+
+                molecules.append(molecule)
 
         filtered_molecules = self.filter_molecules(
             molecules, required_formula, required_charge, required_structure_type
@@ -8963,6 +9264,14 @@ class MoleculeResolver:
             return None
 
         grouped_molecules = self.group_molecules_by_structure(filtered_molecules, False)
+
+        if search_strategy == "all_matches":
+            # one vote per service and structure, so the group size is the
+            # number of services that agree and combine_molecules() accepts it
+            grouped_molecules = {
+                smiles: self._collapse_molecules_by_service(group)
+                for smiles, group in grouped_molecules.items()
+            }
 
         maximum_number_of_crosschecks_found = max(
             [len(v) for v in grouped_molecules.values()]
@@ -9088,7 +9397,10 @@ class MoleculeResolver:
             the search process. Defaults to True.
 
             search_strategy (str): Search strategy. "first_hit" keeps legacy behavior;
-            "exhaustive" evaluates all identifier/service combinations.
+            "exhaustive" evaluates all identifier/service combinations;
+            "all_matches" also keeps every match of each service (not only its best
+            one), groups all of them by structure once and picks the structure
+            supported by the most services.
             resolution_mode (str): Resolution mode. Accepted values are "legacy",
             "consensus", "strict_isomer".
 

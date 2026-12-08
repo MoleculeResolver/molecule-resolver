@@ -1,13 +1,18 @@
 from moleculeresolver import MoleculeResolver
+import requests
 
+s = requests.session()
+r = s.get('https://comptox.epa.gov/dashboard/chemical/details/DTXSID9020584')
 # if you specify molecule_cache_db_path, you will have a separate cache for 
 # the found molecules in each folder. If you leave the default, all instances 
 # of MoleculeResolver will share the same cache
 
 with MoleculeResolver(
-    available_service_API_keys={"chemeo": "YOUR_CHEMEO_API_KEY"},
-    molecule_cache_db_path="test.db",
+    #available_service_API_keys={"chemeo": "YOUR_CHEMEO_API_KEY"},
+    molecule_cache_db_path="test___.db",
 ) as mr:
+    
+    metabolite_mr = mr.find_single_molecule_crosschecked(["Caffeine-D9"], ["name"])
     names_to_find = ["2-bromobutane", "ethanol", "methanol", "propane", "butane"]
 
     # search for the names in parallel
