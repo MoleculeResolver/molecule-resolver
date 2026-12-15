@@ -4,12 +4,57 @@ Service functions take the MoleculeResolver as first argument and are
 bound to it as methods of the same name.
 """
 
+import html
 import json
 from typing import Optional
 import urllib.parse
 
+import regex
+from rdkit import Chem
+
 from moleculeresolver.molecule import Molecule
 from moleculeresolver.services.base import ModeDrivenAdapter, ServiceSearchResult
+
+
+_HTML_TAG = regex.compile(r"<[^>]+>")
+
+
+def _normalized_name(resolver, name: str) -> str:
+    """A name as ChEBI may write it (HTML markup, Greek letters), for comparison."""
+    name = _HTML_TAG.sub("", html.unescape(name or ""))
+    name = resolver.clean_chemical_name(name, spell_out_greek_characters=True).lower()
+    # optical rotation must survive the removal of punctuation below
+    for sign, word in (("(+)", "plus"), ("(-)", "minus"), ("(±)", "pm"), ("(+/-)", "pm")):
+        name = name.replace(sign, word)
+    # dichloro(difluoro)methane == dichlorodifluoromethane, caffeine-d9 == caffeine d9
+    return regex.sub(r"[\s\-‐–()\[\]{}]", "", name)
+
+
+def _entity_names(entity: dict) -> list[str]:
+    names = [entity.get("name") or "", entity.get("ascii_name") or ""]
+    for values in (entity.get("names") or {}).values():
+        names.extend(v.get("name") or "" for v in values)
+    return [n for n in names if n]
+
+
+def _entity_SMILES(resolver, entity: dict) -> Optional[str]:
+    """The entity's SMILES, unless its InChI says otherwise.
+
+    Some ChEBI entries have a SMILES that does not match their InChI; for
+    caffeine-d9 (CHEBI:177330) the deuterium atoms were written as carbon. The
+    standard InChI is then used.
+    """
+    structure = entity.get("default_structure") or {}
+    SMILES = structure.get("smiles")
+    inchi = structure.get("standard_inchi")
+    inchikey = structure.get("standard_inchi_key")
+    if not inchi or not inchikey:
+        return SMILES
+    mol = Chem.MolFromSmiles(SMILES) if SMILES else None
+    if mol is not None and Chem.MolToInchiKey(mol) == inchikey:
+        return SMILES
+    SMILES_from_InChI = resolver.InChI_to_SMILES(inchi)
+    return SMILES_from_InChI or SMILES
 
 
 def get_molecule_from_ChEBI(
@@ -104,14 +149,50 @@ def get_molecule_from_ChEBI(
                 if not temp_results["results"]:
                     return None
 
-                ChEBI_ID = temp_results["results"][0]["_id"]
-                entity_response_text = resolver._resilient_request(
-                    f"{ChEBI_ENDPOINT}/compound/{ChEBI_ID}/?format=json"
-                )
-                if entity_response_text is None:
+                def get_entity(ChEBI_ID):
+                    text = resolver._resilient_request(
+                        f"{ChEBI_ENDPOINT}/compound/{ChEBI_ID}/?format=json"
+                    )
+                    return json.loads(text) if text is not None else None
+
+                entity = get_entity(temp_results["results"][0]["_id"])
+                if entity is None:
                     return None
-                entity = json.loads(entity_response_text)
-                SMILES = entity["default_structure"]["smiles"]
+
+                if mode == "name":
+                    # the name search is a full-text search: its best hit for
+                    # "Glucose" is glucose 6-monomycolate. Only an entity that has
+                    # the name searched for is accepted.
+                    wanted = _normalized_name(resolver, identifier)
+
+                    def has_name(entity_):
+                        return any(
+                            _normalized_name(resolver, n) == wanted
+                            for n in _entity_names(entity_)
+                        )
+
+                    if not has_name(entity):
+                        entity = None
+                        more_results_text = resolver._resilient_request(
+                            f"{ChEBI_ENDPOINT}/advanced_search/?three_star_only=false&has_structure=true&page=1&size=25&download=false",
+                            request_type="post",
+                            json=data,
+                        )
+                        more_results = (
+                            json.loads(more_results_text)["results"]
+                            if more_results_text
+                            else []
+                        )
+                        for hit in more_results[1:]:
+                            source = hit.get("_source") or {}
+                            hit_names = [source.get("name") or "", source.get("ascii_name") or ""]
+                            if any(_normalized_name(resolver, n) == wanted for n in hit_names if n):
+                                entity = get_entity(hit["_id"])
+                                break
+                        if entity is None:
+                            return None
+
+                SMILES = _entity_SMILES(resolver, entity)
                 synonyms = []
                 if "IUPAC NAME" in entity["names"]:
                     synonyms.extend(

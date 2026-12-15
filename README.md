@@ -110,6 +110,7 @@ The `MoleculeResolver` class allows users to configure various options like:
 
 - **API Keys**: Set API keys for accessing different molecular databases. Currently chemeo and cas_registry need one; without a key they warn once and return no results.
 - **Resolution Mode**: `resolution_mode="consensus"` (default) picks the structure supported by the most services and breaks ties with a weighted score; `"strict_isomer"` additionally requires an OPSIN name match that confirms the stereochemistry. `"legacy"` is deprecated and means `"consensus"`. See [docs/scoring.md](docs/scoring.md).
+- **Name diagnostics**: results carry `name_flags` listing what the name did not determine: an isotopic label position, a configuration supplied by convention, (+)/(-) descriptors. When a name claims an isotopic label, the result must carry it. See [docs/name_diagnostics.md](docs/name_diagnostics.md).
 - **Standardization Options**: Choose how to handle molecular standardization (e.g., normalizing functional groups, disconnecting metals, handling isomers, etc.).
 - **Differentiation Settings**: Options for distinguishing between isomers, tautomers, and isotopes.
 

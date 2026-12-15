@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING
 from rdkit import Chem
 from rdkit.Chem.rdchem import BondStereo
 
+from moleculeresolver.chem.name_claims import name_diagnostics_from_text
+
 if TYPE_CHECKING:
     from moleculeresolver.molecule import Molecule
     from moleculeresolver.moleculeresolver import MoleculeResolver
@@ -81,8 +83,15 @@ def build_structure_group_candidates(
                 molecules=molecules,
                 crosscheck_count=len(molecules),
                 non_isomeric_smiles=non_isomeric,
+                # an OPSIN result that reports the name as underdetermined
+                # (APPEARS_AMBIGUOUS, STEREOCHEMISTRY_IGNORED) made a choice the
+                # name did not, so it does not earn the OPSIN bonus
                 supports_opsin_name_match=any(
-                    molecule.mode == "name" and molecule.service == "opsin"
+                    molecule.mode == "name"
+                    and molecule.service == "opsin"
+                    and not name_diagnostics_from_text(
+                        getattr(molecule, "additional_information", "")
+                    )
                     for molecule in molecules
                 ),
                 chiral_center_count=chiral_center_count,

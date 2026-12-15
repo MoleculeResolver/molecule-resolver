@@ -26,6 +26,10 @@ class Molecule:
         identifier (Optional[str]): A unique identifier for the molecule.
 
         found_molecules (Optional[list]): A list of related molecules found during processing.
+
+        name_flags (Optional[list[str]]): Where the structure was resolved from a name,
+            the choices the name did not determine (e.g. "label_position_unverified",
+            "stereo_from_convention"); see docs/name_diagnostics.md. Not cached.
     """
 
     SMILES: Optional[str] = None
@@ -37,6 +41,10 @@ class Molecule:
     number_of_crosschecks: Optional[int] = 1
     identifier: Optional[str] = ""
     found_molecules: Optional[list] = field(default_factory=list)
+    name_flags: Optional[List[str]] = field(default_factory=list)
+    # how each given name was read: {"parsed_by": "opsin"|"regex", "label": "D9",
+    # "stereo": "explicit"|"rotation_only"|"none"}; not cached
+    name_interpretation: Optional[Dict[str, Dict[str, str]]] = field(default_factory=dict)
 
     def to_dict(self, found_molecules: Optional[str] = 'recursive') -> Dict[str, Any]:
         """

@@ -3,19 +3,27 @@
 `find_single_molecule_crosschecked` uses an explicit score model for grouped
 structure candidates whenever `try_to_choose_best_structure=True` (the default).
 
+## Isotopic labels
+
+When a name claims an isotopic label, only the structure groups carrying that label
+are considered, if any group does. See `name_diagnostics.md`.
+
 ## Resolution Modes
 
 - `"consensus"` (default): keep the structure groups with the most crosschecks and
   pick among them with the score below.
 - `"strict_isomer"`: as `"consensus"`, but only structure groups whose
   stereochemistry is confirmed by an OPSIN name match are kept; if none is left,
-  the result is `None`.
+  the result is `None`. Only names with an explicit stereo descriptor can confirm:
+  for a bare name such as `alanine` OPSIN applies a convention.
 - `"legacy"`: deprecated alias of `"consensus"`; it raises a `DeprecationWarning`.
 
 ## Score Components
 
 - `crosscheck_points`: `crosscheck_count * 100`
-- `opsin_bonus`: `30` if at least one supporting OPSIN name match exists
+- `opsin_bonus`: `30` if at least one supporting OPSIN name match exists. An OPSIN
+  result flagged `APPEARS_AMBIGUOUS` or `STEREOCHEMISTRY_IGNORED` does not count: the
+  name did not determine it (see `name_diagnostics.md`).
 - `stereo_specificity_bonus`: RDKit-derived stereochemistry signal:
   - defined chiral centers: `20` points each
   - stereochemical bonds: `15` points each

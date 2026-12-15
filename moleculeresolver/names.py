@@ -7,6 +7,8 @@ from typing import Optional, Union
 import unicodedata
 import regex
 
+from moleculeresolver.chem.name_claims import label_notation_variants
+
 class NamesMixin:
     """Mixin for MoleculeResolver: cleaning of chemical names, synonyms, CAS lists and HTML snippets."""
 
@@ -448,6 +450,13 @@ class NamesMixin:
         names = [original_name]
         name = html.unescape(name)
 
+        # an isotopic label in prefix or bracket notation (d3-atropine,
+        # (2H3)atropine, [2H9]-caffeine) is tried in the suffix notation
+        # registries use (atropine-d3) before any variant that drops it
+        for variant in label_notation_variants(name):
+            if variant not in names:
+                names.append(variant)
+
         name_without_html_tags = self.html_tag_regex_compiled.sub("", name)
         if name != name_without_html_tags:
             if "()" not in name_without_html_tags:
@@ -610,7 +619,7 @@ class NamesMixin:
         if names[0] != original_name:
             if original_name in names:
                 names.remove(original_name)
-            return names.insert(0, original_name)
+            names.insert(0, original_name)
         return names
 
 
