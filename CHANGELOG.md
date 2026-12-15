@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-15
+
 ### Added
 
 - `Molecule.name_flags`: `find_single_molecule` and `find_single_molecule_crosschecked`
@@ -455,7 +457,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.1] - 2024-10-25
 
-[Unreleased]: https://github.com/MoleculeResolver/molecule-resolver/compare/1.0.0...HEAD
+[Unreleased]: https://github.com/MoleculeResolver/molecule-resolver/compare/1.1.0...HEAD
+[1.1.0]: https://github.com/MoleculeResolver/molecule-resolver/compare/1.0.0...1.1.0
 [1.0.0]: https://github.com/MoleculeResolver/molecule-resolver/compare/0.8.0...1.0.0
 [0.8.0]: https://github.com/MoleculeResolver/molecule-resolver/compare/0.7.0...0.8.0
 [0.7.0]: https://github.com/MoleculeResolver/molecule-resolver/compare/0.6.0...0.7.0
