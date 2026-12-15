@@ -8,6 +8,7 @@ from contextlib import closing
 from functools import cache
 import json
 import os
+import re
 import subprocess
 import tempfile
 from typing import Optional
@@ -15,16 +16,23 @@ import urllib.parse
 import uuid
 import warnings
 import requests
+from rdkit import Chem
 
+from moleculeresolver.chem.name_claims import (
+    NAME_DIAGNOSTIC_CODES,
+    UNPARSED,
+    NameParse,
+    name_parse_from_opsin_xml,
+    parse_opsin_cli_diagnostics,
+    stereo_counts,
+)
 from moleculeresolver.errors import ServiceRequestError
 from moleculeresolver.molecule import Molecule
 from moleculeresolver.services.base import ServiceAdapter, ServiceSearchResult
 
 
-@cache
-def _get_and_run_OPSIN_executable(
-    resolver, names: tuple[str], allow_uninterpretable_stereo: Optional[bool] = False
-) -> list[Optional[str]]:
+def _ensure_OPSIN_executable(resolver) -> None:
+    """Find java and the OPSIN jar (bundled, or the newest release if downloadable)."""
 
     if not resolver._java_path:
         raise FileNotFoundError(
@@ -87,6 +95,14 @@ def _get_and_run_OPSIN_executable(
                     "the version shipped with MoleculeResolver will be used instead."
                 )
 
+
+@cache
+def _get_and_run_OPSIN_executable(
+    resolver, names: tuple[str], allow_uninterpretable_stereo: Optional[bool] = False
+) -> list[Optional[str]]:
+
+    _ensure_OPSIN_executable(resolver)
+
     # execute opsin
     if resolver._OPSIN_tempfolder is None or not os.path.exists(
         resolver._OPSIN_tempfolder.name
@@ -97,8 +113,17 @@ def _get_and_run_OPSIN_executable(
 
     unique_id = str(uuid.uuid4())  # needed for multiple runs in parallel
     input_file = os.path.join(resolver._OPSIN_tempfolder.name, f"input_{unique_id}.txt")
+    # OPSIN writes its diagnostics (APPEARS_AMBIGUOUS, STEREOCHEMISTRY_IGNORED) to
+    # stderr without the name they belong to. An unparsable sentinel after each name
+    # makes OPSIN print a line naming the sentinel, so the stderr lines between two
+    # sentinels belong to the name in between. Its output line is empty and dropped.
+    sentinel_tag = unique_id.replace("-", "")[:8].upper()
+    interleaved = []
+    for i, name in enumerate(names):
+        interleaved.append(name)
+        interleaved.append(f"MRSENTINEL{i}X{sentinel_tag}")
     with open(input_file, "w", encoding="utf8") as f:
-        f.write("\n".join(names))
+        f.write("\n".join(interleaved))
 
     # in the future adding the parameter -s would allow getting more structures if the stereo information opsin cannot interpret can be ignored
     cmd = [
@@ -113,7 +138,7 @@ def _get_and_run_OPSIN_executable(
     if allow_uninterpretable_stereo:
         cmd.insert(4, "--allowUninterpretableStereo")
 
-    _ = subprocess.run(
+    completed = subprocess.run(
         cmd,
         capture_output=True,
         cwd=resolver._OPSIN_tempfolder.name,
@@ -126,17 +151,181 @@ def _get_and_run_OPSIN_executable(
 
     output_values = output.split("\n")
     # I don't know in what situations, but in some OPSIN adds an empty line at the end of the output file.
-    if len(output_values) == len(names) + 1 and output_values[-1] == "":
+    if len(output_values) == len(interleaved) + 1 and output_values[-1] == "":
         output_values = output_values[:-1]
 
-    SMILES = [value.strip() for value in output_values]
-    if len(SMILES) != len(names):
+    if len(output_values) != len(interleaved):
         raise RuntimeError(
             "There was a problem parsing the OPSIN offline output file."
         )
+    SMILES = [value.strip() for value in output_values[0::2]]
+
+    stderr = completed.stderr or b""
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode("utf8", errors="replace")
+    diagnostics = _split_OPSIN_stderr_by_sentinel(stderr, len(names), sentinel_tag)
+    store = resolver.__dict__.setdefault("_OPSIN_cli_diagnostics", {})
+    for name, codes in zip(names, diagnostics):
+        store[name] = codes
 
     return SMILES
 
+
+def get_OPSIN_name_parses(resolver, names: list[str]) -> dict[str, NameParse]:
+    """OPSIN's parse of each name, from the parse trees ``opsin.jar -v`` prints.
+
+    One java run for all names. Results are kept on the resolver, so each name is
+    parsed once. If java or the jar is missing, or the output cannot be read, the
+    names get ``UNPARSED`` and the callers fall back to regular expressions. The
+    verbose output is OPSIN's debug log, not an interface, so this is read
+    defensively.
+    """
+    store = resolver.__dict__.setdefault("_OPSIN_name_parses", {})
+    missing = list(dict.fromkeys(n for n in names if n and n not in store))
+    if missing:
+        try:
+            parses = _run_OPSIN_verbose(resolver, missing)
+        except Exception:
+            parses = [UNPARSED] * len(missing)
+        for name, parse in zip(missing, parses):
+            store[name] = parse
+    return {name: store.get(name, UNPARSED) for name in names if name}
+
+
+def _local_OPSIN_jar(resolver) -> Optional[str]:
+    """The OPSIN jar in use, or the bundled one; never downloads."""
+    path = resolver._OPSIN_executable_path
+    if path and os.path.exists(path):
+        return path
+    jars = sorted(
+        f for f in os.listdir(resolver._module_path)
+        if f.startswith("opsin") and f.endswith(".jar")
+    )
+    return os.path.join(resolver._module_path, jars[-1]) if jars else None
+
+
+def _run_OPSIN_verbose(resolver, names: list[str]) -> list[NameParse]:
+    jar = _local_OPSIN_jar(resolver)
+    if not resolver._java_path or not jar:
+        return [UNPARSED] * len(names)
+    if resolver._OPSIN_tempfolder is None or not os.path.exists(
+        resolver._OPSIN_tempfolder.name
+    ):
+        resolver._OPSIN_tempfolder = tempfile.TemporaryDirectory(
+            prefix="OPSIN_tempfolder_", ignore_cleanup_errors=True
+        )
+    unique_id = str(uuid.uuid4())
+    sentinel_tag = unique_id.replace("-", "")[:8].upper()
+    interleaved = []
+    for i, name in enumerate(names):
+        interleaved.append(name)
+        interleaved.append(f"MRSENTINEL{i}X{sentinel_tag}")
+    input_file = os.path.join(resolver._OPSIN_tempfolder.name, f"verbose_{unique_id}.txt")
+    with open(input_file, "w", encoding="utf8") as f:
+        f.write("\n".join(interleaved))
+    completed = subprocess.run(
+        [
+            resolver._java_path,
+            "-jar",
+            jar,
+            "-v",
+            "-osmi",
+            f"verbose_{unique_id}.txt",
+            f"verbose_out_{unique_id}.txt",
+        ],
+        capture_output=True,
+        cwd=resolver._OPSIN_tempfolder.name,
+    )
+    log = completed.stderr or b""
+    if isinstance(log, bytes):
+        log = log.decode("utf8", errors="replace")
+    return _split_OPSIN_verbose_log(log, len(names), sentinel_tag)
+
+
+def _split_OPSIN_verbose_log(log: str, number_of_names: int, sentinel_tag: str) -> list[NameParse]:
+    """Assign the first parse tree after each name to it, using the sentinels."""
+    sentinel = re.compile(rf"MRSENTINEL(\d+)X{re.escape(sentinel_tag)}")
+    chunks: list[list[str]] = [[] for _ in range(number_of_names)]
+    current = 0
+    for line in log.splitlines():
+        m = sentinel.search(line)
+        if m:
+            current = int(m.group(1)) + 1
+            continue
+        if current < number_of_names:
+            chunks[current].append(line)
+    parses = []
+    for lines in chunks:
+        text = "\n".join(lines)
+        m = re.search(r"<molecule\b.*?</molecule>", text, flags=re.DOTALL)
+        parses.append(name_parse_from_opsin_xml(m.group(0)) if m else UNPARSED)
+    return parses
+
+
+def _split_OPSIN_stderr_by_sentinel(
+    stderr: str, number_of_names: int, sentinel_tag: str
+) -> list[list[str]]:
+    """Assign OPSIN's stderr diagnostics to the names, using the sentinels between them."""
+    sentinel = re.compile(rf"MRSENTINEL(\d+)X{re.escape(sentinel_tag)}")
+    lines_by_name: list[list[str]] = [[] for _ in range(number_of_names)]
+    current = 0
+    for line in stderr.splitlines():
+        m = sentinel.search(line)
+        if m:
+            current = int(m.group(1)) + 1
+            continue
+        if current < number_of_names:
+            lines_by_name[current].append(line)
+    return [parse_opsin_cli_diagnostics("\n".join(lines)) for lines in lines_by_name]
+
+
+def OPSIN_cli_diagnostics(resolver, name: str) -> list[str]:
+    """Name diagnostics the local OPSIN reported for ``name`` in this session."""
+    return list(resolver.__dict__.get("_OPSIN_cli_diagnostics", {}).get(name, []))
+
+
+def _warnings_from_information(additional_information: Optional[str]) -> Optional[list[str]]:
+    """The OPSIN warnings kept in additional_information, or None if there are none."""
+    if not additional_information or "WARNINGS:" not in additional_information:
+        return None
+    text = additional_information.split("WARNINGS:", 1)[1]
+    return [w.strip() for w in re.split(r"[,;]", text) if w.strip()]
+
+
+def _is_acceptable_OPSIN_result(molecule: Molecule, allow_warnings: bool, allow_name_diagnostics: bool) -> bool:
+    """Whether an OPSIN result is returned, given how its warnings may be used.
+
+    A result whose only warnings say that the name does not determine the structure
+    is returned when allow_name_diagnostics is True: with APPEARS_AMBIGUOUS always
+    (the label position is a choice, which the flag reports), with
+    STEREOCHEMISTRY_IGNORED only if the structure has no unassigned stereo elements,
+    so the ignored descriptor did not carry the stereochemistry.
+    """
+    if allow_warnings or not molecule.additional_information:
+        return True
+    if molecule.additional_information == "allow_uninterpretable_stereo":
+        return False
+    warnings_ = _warnings_from_information(molecule.additional_information)
+    if warnings_ is None or "allow_uninterpretable_stereo" in molecule.additional_information:
+        return False
+    if not allow_name_diagnostics or not set(warnings_) <= set(NAME_DIAGNOSTIC_CODES):
+        return False
+    if "STEREOCHEMISTRY_IGNORED" in warnings_:
+        mol = Chem.MolFromSmiles(molecule.SMILES) if molecule.SMILES else None
+        if mol is None:
+            return False
+        _, unassigned = stereo_counts(mol)
+        return unassigned == 0
+    return True
+
+
+
+def _information_with_diagnostics(information: str, diagnostics: list[str]) -> str:
+    """additional_information for an offline result, with its name diagnostics."""
+    parts = [information] if information else []
+    if diagnostics:
+        parts.append("WARNINGS: " + ", ".join(diagnostics))
+    return "; ".join(parts)
 
 
 def get_molecule_from_OPSIN(
@@ -146,6 +335,7 @@ def get_molecule_from_OPSIN(
     required_charge: Optional[int] = None,
     required_structure_type: Optional[str] = None,
     allow_warnings: Optional[bool] = False,
+    allow_name_diagnostics: Optional[bool] = True,
 ) -> Optional[Molecule]:
     """
     Retrieve a molecule from OPSIN based on its name.
@@ -159,6 +349,12 @@ def get_molecule_from_OPSIN(
         required_charge (Optional[int]): The expected molecular charge.
         required_structure_type (Optional[str]): The expected structure type.
         allow_warnings (Optional[bool]): If True, accept results with warnings.
+        allow_name_diagnostics (Optional[bool]): If True (default), accept results whose
+            only warnings say that the name does not determine the structure:
+            APPEARS_AMBIGUOUS (e.g. the position of an isotopic label), and
+            STEREOCHEMISTRY_IGNORED when the structure has no unassigned stereo
+            elements. The warnings stay in additional_information, so the choice OPSIN
+            made is reported. See docs/name_diagnostics.md.
 
     Returns:
         Optional[Molecule]: A Molecule object if successful, None otherwise.
@@ -227,8 +423,9 @@ def get_molecule_from_OPSIN(
                 SMILES = resolver._get_and_run_OPSIN_executable(
                     (name,), allow_uninterpretable_stereo=allow_warnings
                 )
-                additional_information = (
-                    "allow_uninterpretable_stereo" if allow_warnings else ""
+                additional_information = _information_with_diagnostics(
+                    "allow_uninterpretable_stereo" if allow_warnings else "",
+                    OPSIN_cli_diagnostics(resolver, name),
                 )
                 if SMILES:
                     SMILES = SMILES[0]
@@ -246,8 +443,11 @@ def get_molecule_from_OPSIN(
                     )
                 )
 
-    if not allow_warnings:
-        molecules = [m for m in molecules if not m.additional_information]
+    molecules = [
+        m
+        for m in molecules
+        if _is_acceptable_OPSIN_result(m, allow_warnings, allow_name_diagnostics)
+    ]
 
     return resolver.filter_and_combine_molecules(
         molecules,
@@ -324,10 +524,11 @@ def get_molecule_from_OPSIN_batchmode(
                         mode="name",
                         service="opsin",
                         identifier=name,
-                        additional_information=(
+                        additional_information=_information_with_diagnostics(
                             "allow_uninterpretable_stereo"
                             if allow_uninterpretable_stereo
-                            else ""
+                            else "",
+                            OPSIN_cli_diagnostics(resolver, name),
                         ),
                     )
                 ]

@@ -7,6 +7,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Molecule.name_flags`: `find_single_molecule` and `find_single_molecule_crosschecked`
+  report what the given names did not determine. This covers a dropped or miscounted
+  isotopic label, a label position that came from the source, an OPSIN
+  `APPEARS_AMBIGUOUS` / `STEREOCHEMISTRY_IGNORED`, and a configuration supplied by
+  convention (`alanine`). See `docs/name_diagnostics.md`.
+- `moleculeresolver.chem.name_claims`: reads isotopic label claims and the class of
+  stereo descriptor from a name, and audits a structure against them.
+- `get_molecule_from_OPSIN(..., allow_name_diagnostics=True)`.
+- Label notation retry: a name with its isotopic label in prefix or bracket notation
+  (`d3-atropine`, `(2H3)atropine`, `[2H9]-caffeine`) that does not resolve to a
+  structure with that label is retried with the label in suffix notation
+  (`atropine-d3`); such results carry the flag `name_rewritten`.
+  `chem.name_claims.label_notation_variants` gives the rewrite.
+- Built labels: if no source has a labelled compound and the label covers every atom of
+  its element (`L-Lysine-13C6,15N2`, `Benzene-d6`), the unlabelled parent is resolved
+  and labelled. Such results carry the flag `label_built`, say so in
+  `additional_information`, and have no CAS number. `chem.name_claims.apply_uniform_label`
+  and `label_parent_name` do the work.
+- `label_position_unverified` is no longer raised when the label covers every atom of
+  its element, since the positions are then determined.
+- Names are read with OPSIN's parse tree (`opsin.jar -v`) where OPSIN parses them, and
+  with regular expressions where it does not; `Molecule.name_interpretation` records
+  which, and `name_parser = "regex"` turns it off. New: `get_OPSIN_name_parses`,
+  `chem.name_claims.NameParse`, `name_parse_from_opsin_xml`.
+
+### Changed
+
+- When a name claims an isotopic label, the result must carry it. `first_hit` goes on
+  past hits without the label (keeping them as a fallback), and the consensus
+  strategies choose among the labelled structure groups.
+- OPSIN results that report the name as underdetermined are returned with the
+  diagnostic, instead of being dropped. A `STEREOCHEMISTRY_IGNORED` result is still
+  dropped when the ignored descriptor carried the stereochemistry. Such results do
+  not earn the OPSIN bonus.
+- `strict_isomer` counts an OPSIN confirmation only from names with an explicit
+  stereo descriptor.
+
+### Fixed
+
+- `expand_name_heuristically`: its
+  `[2H\d+]` / `(2H\d+)` prefix deletion offered only the unlabelled parent; the
+  labelled suffix form now comes first.
+
+- ChEBI name search took the best full-text hit, whatever its name: `Glucose` gave
+  glucose 6-monomycolate, `Aspirin` an aspirin ester. A hit is now accepted only if
+  the name searched for is one of its names, and otherwise one of the further hits
+  with that name is used. Since ChEBI comes early in the service order, this also
+  affected `find_single_molecule`.
+- ChEBI entries whose SMILES contradicts their standard InChI are read from the
+  InChI. The SMILES of caffeine-d9 (CHEBI:177330) has carbon where its deuterium
+  atoms should be.
+- The local OPSIN jar's stderr was discarded, which lost `APPEARS_AMBIGUOUS` and
+  `STEREOCHEMISTRY_IGNORED` in batch mode and in the offline fallback. They are now
+  assigned to their names and kept in `additional_information`.
+
 ## [1.0.0] - 2026-12-08
 
 ### Removed

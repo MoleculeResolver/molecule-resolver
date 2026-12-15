@@ -1,0 +1,51 @@
+Compound_Name,Notation,Expected_Label,CAS,Supplier,Catalog_No,Notes
+Caffeine-d9,suffix-d,D9,72238-85-8,Sigma-Aldrich 725625; CDN-D-5972,,clinical/tox internal standard
+Atropine-d3,suffix-d,D3,,,,
+Testosterone-d3,suffix-d,D3,77546-39-5,PubChem synonym (unconfirmed),,steroid panel
+Cortisol-d4,suffix-d,D4,,,,steroid panel
+Estradiol-d5,suffix-d,D5,,,,steroid panel
+Progesterone-d9,suffix-d,D9,,,,steroid panel
+Ibuprofen-d3,suffix-d,D3,121662-14-4,PubChem synonym (unconfirmed),,
+Naproxen-d3,suffix-d,D3,,,,
+Warfarin-d5,suffix-d,D5,,,,
+Carbamazepine-d10,suffix-d,D10,,,,TDM panel
+Diazepam-d5,suffix-d,D5,,,,tox panel
+Nicotine-d4,suffix-d,D4,350818-69-8,PubChem synonym (unconfirmed),,
+Cotinine-d3,suffix-d,D3,,,,
+Morphine-d3,suffix-d,D3,67293-88-3,PubChem synonym (unconfirmed),,tox panel
+Codeine-d3,suffix-d,D3,70420-71-2,PubChem synonym (unconfirmed),,tox panel
+Oxycodone-d6,suffix-d,D6,152477-91-3,PubChem synonym (unconfirmed),,tox panel
+Fentanyl-d5,suffix-d,D5,,,,tox panel
+Cocaine-d3,suffix-d,D3,,,,tox panel
+Benzoylecgonine-d3,suffix-d,D3,,,,tox panel
+Amphetamine-d5,suffix-d,D5,,,,tox panel
+Methamphetamine-d5,suffix-d,D5,,,,tox panel
+Acetaminophen-d4,suffix-d,D4,,,,
+Salicylic acid-d4,suffix-d,D4,,,,
+Creatinine-d3,suffix-d,D3,,,,
+Cholesterol-d7,suffix-d,D7,,,,lipidomics
+Phenylalanine-d5,suffix-d,D5,,,,amino acid panel
+Tryptophan-d5,suffix-d,D5,,,,amino acid panel
+Caffeine-D9,suffix-D-caps,D9,,,,capitalisation variant of row 1
+Testosterone-D3,suffix-D-caps,D3,77546-39-5,PubChem synonym (unconfirmed),,capitalisation variant
+d3-atropine,prefix-d,D3,,,,prefix notation
+d5-diazepam,prefix-d,D5,,,,prefix notation
+d4-cortisol,prefix-d,D4,,,,prefix notation
+[2H9]-caffeine,bracket-2H,D9,,,,nuclide bracket notation
+(2H3)atropine,paren-2H,D3,,,,nuclide paren notation
+Glucose-13C6,suffix-13C,13C6,,,,
+[13C6]-glucose,bracket-13C,13C6,,,,bracket variant of row above
+Caffeine-13C3,suffix-13C,13C3,78072-66-9,PubChem synonym (unconfirmed),,
+Acetaminophen-13C6,suffix-13C,13C6,,,,
+Urea-13C,suffix-13C,13C1,,,,single-atom label
+L-Alanine-13C3,suffix-13C,13C3,,,,
+Glycine-15N,suffix-15N,15N1,,,,single-atom label
+L-Leucine-15N,suffix-15N,15N1,,,,
+Urea-15N2,suffix-15N,15N2,,,,
+L-Phenylalanine-15N,suffix-15N,15N1,,,,
+"L-Lysine-13C6,15N2",mixed,13C6+15N2,,,,dual-nuclide label
+"L-Arginine-13C6,15N4",mixed,13C6+15N4,,,,dual-nuclide label
+Caffeine,unlabelled,,,,,control - must report no label
+Atropine,unlabelled,,,,,control
+Glucose,unlabelled,,,,,control
+Aspirin,unlabelled,,,,,control

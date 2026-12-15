@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 from types import SimpleNamespace
 from typing import Any, Optional, Union
+import threading
 import traceback
 
 import regex
@@ -39,6 +40,18 @@ from moleculeresolver.options import _MATCH_COLLECTOR, ResolutionMode, SearchStr
 
 # mixins providing the helper methods of MoleculeResolver
 from moleculeresolver.cache_lookup import MoleculeCacheMixin
+from moleculeresolver.chem.name_claims import (
+    audit_name_against_structure,
+    apply_uniform_label,
+    claims_label,
+    extract_isotope_claims,
+    NameParse,
+    label_notation_variants,
+    label_parent_name,
+    name_diagnostics_from_text,
+    stereo_descriptor_class,
+    structure_carries_claimed_label,
+)
 from moleculeresolver.chem.compare import ComparisonMixin
 from moleculeresolver.chem.convert import ConversionMixin
 from moleculeresolver.chem.formula import FormulaMixin
@@ -51,6 +64,17 @@ from moleculeresolver.resolution.combine import CombineMixin
 from moleculeresolver.resolution.interactive import InteractiveMixin
 from moleculeresolver.resolution.salts import SaltsMixin
 from moleculeresolver.validation import ValidationMixin
+
+# set while a find_single_molecule* call runs inside the label-notation retry, so
+# nested calls (crosschecked -> find_single_molecule per service) do not retry again
+_LABEL_NOTATION_RETRY = threading.local()
+
+# how well a result honours the label its name claims; lower is better
+_LABEL_RANK_FLAGS = (
+    ("label_dropped", 2),
+    ("label_count_mismatch", 2),
+    ("label_position_ambiguous", 1),
+)
 
 # service functions, bound to MoleculeResolver below
 from moleculeresolver.services import cas_registry as _cas_registry_service
@@ -97,6 +121,12 @@ class MoleculeResolver(
     _get_and_run_OPSIN_executable = _opsin_service._get_and_run_OPSIN_executable
     get_molecule_from_OPSIN = _opsin_service.get_molecule_from_OPSIN
     get_molecule_from_OPSIN_batchmode = _opsin_service.get_molecule_from_OPSIN_batchmode
+    get_OPSIN_name_parses = _opsin_service.get_OPSIN_name_parses
+
+    # How names are read for isotopic labels and stereo descriptors: "opsin" uses
+    # OPSIN's parse tree where OPSIN parses the name and regular expressions where it
+    # does not; "regex" uses only the regular expressions (no java run).
+    name_parser: str = "opsin"
 
     # PubChem PUG REST.
     get_molecule_for_ion_from_partial_pubchem_search = _pubchem_service.get_molecule_for_ion_from_partial_pubchem_search
@@ -704,7 +734,12 @@ class MoleculeResolver(
             for molecule in grouped_molecules[smiles]:
                 names.update(molecule.synonyms)
 
+            self._prefetch_name_parses(sorted(names))
             for name in names:
+                # a name without a stereo descriptor is resolved by OPSIN through a
+                # convention (alanine -> L-alanine), which confirms nothing
+                if stereo_descriptor_class(name, self._name_parse(name)) != "explicit":
+                    continue
                 opsin_candidate = self.get_molecule_from_OPSIN(name)
                 if opsin_candidate is None:
                     continue
@@ -713,6 +748,236 @@ class MoleculeResolver(
                     matches[smiles] = True
                     break
         return matches
+
+    def _prefetch_name_parses(self, names: list[str]) -> None:
+        """Parse names with OPSIN in one java run, ahead of _name_parse()."""
+        if self.name_parser == "opsin":
+            self.get_OPSIN_name_parses([n for n in names if isinstance(n, str) and n])
+
+    def _name_parse(self, name: Optional[str]) -> Optional[NameParse]:
+        """OPSIN's parse of a name, or None if names are read with regexes only."""
+        if self.name_parser != "opsin" or not isinstance(name, str) or not name:
+            return None
+        return self.get_OPSIN_name_parses([name]).get(name)
+
+    def _name_interpretation(self, name: str) -> dict:
+        """How a name was read: by which parser, the label and the stereo case."""
+        parse = self._name_parse(name)
+        claims = extract_isotope_claims(name, parse)
+        return {
+            "parsed_by": "opsin" if parse is not None and parse.parsed else "regex",
+            "label": ",".join(claim.display() for claim in claims),
+            "stereo": stereo_descriptor_class(name, parse),
+        }
+
+    def _names_claiming_label(self, identifiers: list[str], modes: list[str]) -> list[str]:
+        """The identifiers given as names that claim an isotopic label."""
+        return [
+            identifier
+            for identifier, mode in zip(identifiers, modes)
+            if mode == "name"
+            and isinstance(identifier, str)
+            and claims_label(identifier, self._name_parse(identifier))
+        ]
+
+    def _carries_claimed_label(self, names: list[str], SMILES: Optional[str]) -> bool:
+        """True if the structure carries the label one of the names claims."""
+        return any(
+            structure_carries_claimed_label(name, SMILES, self._name_parse(name))
+            for name in names
+        )
+
+    @staticmethod
+    def _prefer_registry_labels(groups: dict, information_of) -> dict:
+        """Drop the labelled groups supported only by an OPSIN placement it called ambiguous.
+
+        If some group has support that did not come with APPEARS_AMBIGUOUS, the label
+        position there comes from a record rather than from a parser's choice.
+        """
+        backed = {
+            smiles: group
+            for smiles, group in groups.items()
+            if any(
+                "APPEARS_AMBIGUOUS"
+                not in name_diagnostics_from_text(information_of(member))
+                for member in group
+            )
+        }
+        return backed or groups
+
+    def _label_fallback_priority(self, names: list[str], adapter_result) -> int:
+        """0: accept the hit; 1: labelled, but OPSIN placed the label; 2: label missing."""
+        if not self._carries_claimed_label(names, adapter_result.molecule.SMILES):
+            return 2
+        information = adapter_result.additional_information or ""
+        if "APPEARS_AMBIGUOUS" in name_diagnostics_from_text(information):
+            return 1
+        return 0
+
+    @staticmethod
+    def _label_rank(result) -> int:
+        """3: nothing found; 2: label missing or wrong; 1: OPSIN placed it; 0: fine."""
+        molecule = result.best_molecule if isinstance(result, ResolutionResult) else result
+        if isinstance(molecule, list):
+            return 3 if not molecule else 0
+        if molecule is None:
+            return 3
+        flags = getattr(molecule, "name_flags", None) or []
+        return max([rank for flag, rank in _LABEL_RANK_FLAGS if flag in flags], default=0)
+
+    def _with_label_notation_retry(self, search, identifiers, modes, kwargs: dict):
+        """Run a search and, if the label a name claims is not honoured, try harder.
+
+        1. Retry with the label rewritten in suffix notation (``d3-atropine`` ->
+           ``atropine-d3``) as further names; such results carry ``name_rewritten``.
+        2. If still no structure carries the label, and the label covers every atom of
+           its element (``L-Lysine-13C6,15N2``), resolve the unlabelled parent and
+           label it; such results carry ``label_built``.
+
+        A later step replaces the result only if it honours the label better.
+        """
+        (flat_identifiers, flat_modes, _, _, _) = (
+            self._check_and_flatten_identifiers_and_modes(identifiers, modes)
+        )
+        names = [i for i, m in zip(flat_identifiers, flat_modes) if m == "name"]
+        # one OPSIN run for the names, their rewritten forms and their parents
+        self._prefetch_name_parses(
+            names
+            + [v for n in names for v in label_notation_variants(n)]
+            + [p for p in map(label_parent_name, names) if p]
+        )
+        _LABEL_NOTATION_RETRY.active = True
+        try:
+            result = self._label_retry_steps(search, identifiers, modes, kwargs, flat_identifiers, flat_modes)
+            interpretation = {name: self._name_interpretation(name) for name in names}
+            for molecule in self._result_molecules(result):
+                molecule.name_interpretation = interpretation
+            return result
+        finally:
+            _LABEL_NOTATION_RETRY.active = False
+
+    def _label_retry_steps(self, search, identifiers, modes, kwargs, flat_identifiers, flat_modes):
+        """Steps 1 and 2 of _with_label_notation_retry."""
+        result = search(identifiers, modes, **kwargs)
+        rank = self._label_rank(result)
+        if rank == 0:
+            return result
+        variants = []
+        for identifier, mode in zip(flat_identifiers, flat_modes):
+            if mode != "name":
+                continue
+            for variant in label_notation_variants(identifier):
+                if variant not in flat_identifiers and variant not in variants:
+                    variants.append(variant)
+        if variants:
+            retried = search(
+                flat_identifiers + variants,
+                flat_modes + ["name"] * len(variants),
+                **kwargs,
+            )
+            if self._label_rank(retried) < rank:
+                self._add_name_flag(retried, "name_rewritten")
+                result, rank = retried, self._label_rank(retried)
+        if rank >= 2:
+            built, parent_result = self._build_uniformly_labelled(
+                search, flat_identifiers, flat_modes, kwargs
+            )
+            if built is not None:
+                # keep the return type of the call (Molecule, list or ResolutionResult)
+                # also when the first search found nothing at all
+                if result is None:
+                    result = parent_result
+                result = self._replace_result_molecule(result, built)
+        return result
+
+    @staticmethod
+    def _result_molecules(result) -> list:
+        molecule = result.best_molecule if isinstance(result, ResolutionResult) else result
+        molecules = molecule if isinstance(molecule, list) else [molecule]
+        return [m for m in molecules if m is not None]
+
+    def _add_name_flag(self, result, flag: str) -> None:
+        for molecule in self._result_molecules(result):
+            if flag not in molecule.name_flags:
+                molecule.name_flags.append(flag)
+
+    @staticmethod
+    def _replace_result_molecule(result, molecule: Molecule):
+        if isinstance(result, ResolutionResult):
+            # the evidence stays that of the search it came from (for a built label,
+            # the unlabelled parent's); only the chosen molecule is replaced
+            result.best_molecule = molecule
+            result.selected_smiles = molecule.SMILES
+            result.selection_reason = (
+                f"{result.selection_reason}; label built on the unlabelled parent"
+            )
+            return result
+        if isinstance(result, list):
+            return [molecule]
+        return molecule
+
+    def _build_uniformly_labelled(
+        self, search, identifiers: list[str], modes: list[str], kwargs: dict
+    ):
+        """Resolve a labelled name's unlabelled parent and label it, if the name's label
+        covers every atom of its element, so that no position has to be chosen.
+
+        Returns (built molecule, result of the parent search), or (None, None)."""
+        if kwargs.get("required_formula"):
+            return None, None  # a formula would be the labelled one; the parent cannot meet it
+        for identifier, mode in zip(identifiers, modes):
+            parse = self._name_parse(identifier)
+            if mode != "name" or not claims_label(identifier, parse):
+                continue
+            parent_name = label_parent_name(identifier)
+            if parent_name is None:
+                continue
+            claims = extract_isotope_claims(identifier, parse)
+            parent_result = search([parent_name], ["name"], **kwargs)
+            parents = self._result_molecules(parent_result)
+            if not parents:
+                continue
+            parent = parents[0]
+            SMILES = apply_uniform_label(parent.SMILES, claims)
+            if SMILES is None:
+                continue
+            label = ",".join(
+                f"{c.mass}{c.element}{c.count}" for c in claims
+            )
+            information = (
+                f"label built: {label} on every atom of its element in the parent "
+                f"'{parent_name}' ({parent.service})"
+            )
+            if parent.additional_information:
+                information = f"{information}; parent: {parent.additional_information}"
+            molecule = Molecule(
+                SMILES,
+                [identifier],
+                [],
+                information,
+                "name",
+                parent.service,
+                parent.number_of_crosschecks,
+                identifier,
+            )
+            molecule.name_flags = self._audit_names([identifier], ["name"], molecule)
+            molecule.name_flags.append("label_built")
+            return molecule, parent_result
+        return None, None
+
+    def _audit_names(self, identifiers: list[str], modes: list[str], molecule: Molecule) -> list[str]:
+        """Flags for the choices the given names did not determine (see name_claims)."""
+        flags: list[str] = []
+        diagnostics = name_diagnostics_from_text(molecule.additional_information)
+        for identifier, mode in zip(identifiers, modes):
+            if mode != "name" or not isinstance(identifier, str):
+                continue
+            for flag in audit_name_against_structure(
+                identifier, molecule.SMILES, diagnostics, self._name_parse(identifier)
+            ):
+                if flag not in flags:
+                    flags.append(flag)
+        return flags
 
     def find_single_molecule(
         self,
@@ -776,6 +1041,13 @@ class MoleculeResolver(
             It stops and returns the first matching molecule that satisfies all the specified requirements.
             The search order and the exact behavior may depend on the available services and the provided parameters.
         """
+        if not getattr(_LABEL_NOTATION_RETRY, "active", False):
+            kwargs = {
+                k: v for k, v in locals().items() if k not in ("self", "identifiers", "modes")
+            }
+            return self._with_label_notation_retry(
+                self.find_single_molecule, identifiers, modes, kwargs
+            )
         if services_to_use is None:
             services_to_use = self._available_services
         # a service listed twice would count as two crosschecks
@@ -810,6 +1082,13 @@ class MoleculeResolver(
         identifier_used = None
         current_service = None
         exhaustive_candidates = []
+        names_claiming_label = self._names_claiming_label(
+            flattened_identifiers, flattened_modes
+        )
+        # first_hit: while a name claims an isotopic label, a hit without that label
+        # (or one OPSIN placed arbitrarily) is kept only as a fallback and the search
+        # goes on; (priority, service, adapter_result), lower priority is better
+        label_fallback = None
         try:
             for service in services_to_use:
                 current_service = service
@@ -848,6 +1127,14 @@ class MoleculeResolver(
                         required_charge,
                         required_structure_type,
                     )
+                    if adapter_result is not None and names_claiming_label:
+                        priority = self._label_fallback_priority(
+                            names_claiming_label, adapter_result
+                        )
+                        if priority > 0:
+                            if label_fallback is None or priority < label_fallback[0]:
+                                label_fallback = (priority, service, adapter_result)
+                            adapter_result = None
                     if adapter_result is not None:
                         SMILES = adapter_result.molecule.SMILES
                         synonyms.extend(adapter_result.synonyms)
@@ -861,6 +1148,18 @@ class MoleculeResolver(
 
                 if search_strategy == "first_hit" and SMILES is not None:
                     break
+
+            if search_strategy == "first_hit" and SMILES is None and label_fallback:
+                _, current_service, adapter_result = label_fallback
+                SMILES = adapter_result.molecule.SMILES
+                synonyms.extend(adapter_result.synonyms)
+                additional_information = adapter_result.additional_information
+                mode_used = adapter_result.mode_used
+                identifier_used = adapter_result.identifier_used
+                if current_service == "cas_registry":
+                    CAS = adapter_result.cas
+                else:
+                    CAS.update(adapter_result.cas)
 
             if search_strategy in ("exhaustive", "all_matches") and exhaustive_candidates:
                 grouped_candidates = collections.defaultdict(list)
@@ -878,6 +1177,18 @@ class MoleculeResolver(
                     grouped_candidates[standardized].append(candidate)
                     if standardized not in first_index_by_group:
                         first_index_by_group[standardized] = i
+
+                if names_claiming_label:
+                    labelled = {
+                        smi: group
+                        for smi, group in grouped_candidates.items()
+                        if self._carries_claimed_label(names_claiming_label, smi)
+                    }
+                    labelled = self._prefer_registry_labels(
+                        labelled, lambda c: c["additional_information"]
+                    )
+                    if labelled:
+                        grouped_candidates = collections.defaultdict(list, labelled)
 
                 def support(smi: str) -> int:
                     group = grouped_candidates[smi]
@@ -1014,7 +1325,7 @@ class MoleculeResolver(
 
         SMILES = self.standardize_SMILES(SMILES)
 
-        return Molecule(
+        molecule = Molecule(
             SMILES,
             synonyms,
             list(CAS),
@@ -1024,6 +1335,10 @@ class MoleculeResolver(
             1,
             identifier_used,
         )
+        molecule.name_flags = self._audit_names(
+            flattened_identifiers, flattened_modes, molecule
+        )
+        return molecule
 
     @staticmethod
     def _rank_candidate_evidence(
@@ -1158,6 +1473,13 @@ class MoleculeResolver(
             - OPSIN is given preference for name-based searches when available.
             - ChEBI results are given lower priority in case of conflicts.
         """
+        if not getattr(_LABEL_NOTATION_RETRY, "active", False):
+            kwargs = {
+                k: v for k, v in locals().items() if k not in ("self", "identifiers", "modes")
+            }
+            return self._with_label_notation_retry(
+                self.find_single_molecule_crosschecked, identifiers, modes, kwargs
+            )
         if services_to_use is None:
             services_to_use = self._available_services
         # a service listed twice would count as two crosschecks
@@ -1248,6 +1570,18 @@ class MoleculeResolver(
 
         grouped_molecules = self.group_molecules_by_structure(filtered_molecules, False)
 
+        (
+            names_identifiers,
+            names_modes,
+            _,
+            _,
+            _,
+        ) = self._check_and_flatten_identifiers_and_modes(identifiers, modes)
+        names_claiming_label = self._names_claiming_label(names_identifiers, names_modes)
+        # all groups stay in the evidence; the choice is made among the groups
+        # carrying the label the name claims, if any does
+        selectable_groups = grouped_molecules
+
         if search_strategy == "all_matches":
             # one vote per service and structure, so the group size is the
             # number of services that agree and combine_molecules() accepts it
@@ -1256,15 +1590,27 @@ class MoleculeResolver(
                 for smiles, group in grouped_molecules.items()
             }
 
+        if names_claiming_label:
+            labelled = {
+                smiles: group
+                for smiles, group in grouped_molecules.items()
+                if self._carries_claimed_label(names_claiming_label, smiles)
+            }
+            labelled = self._prefer_registry_labels(
+                labelled, lambda m: m.additional_information
+            )
+            if labelled:
+                selectable_groups = labelled
+
         maximum_number_of_crosschecks_found = max(
-            [len(v) for v in grouped_molecules.values()]
+            [len(v) for v in selectable_groups.values()]
         )
 
         if maximum_number_of_crosschecks_found < minimum_number_of_crosschecks:
             return None
 
         SMILES_with_highest_number_of_crosschecks = []
-        for group_SMILES, group_molecules in grouped_molecules.items():
+        for group_SMILES, group_molecules in selectable_groups.items():
             if len(group_molecules) >= minimum_number_of_crosschecks:
                 if len(group_molecules) == maximum_number_of_crosschecks_found:
                     SMILES_with_highest_number_of_crosschecks.append(group_SMILES)
@@ -1295,6 +1641,7 @@ class MoleculeResolver(
             molec = self.combine_molecules(
                 SMILES_preferred, grouped_molecules[SMILES_preferred]
             )
+            molec.name_flags = self._audit_names(names_identifiers, names_modes, molec)
             molec.found_molecules.append(grouped_molecules)
             if include_evidence:
                 return self._build_resolution_result(
@@ -1309,6 +1656,10 @@ class MoleculeResolver(
                 self.combine_molecules(SMILES, grouped_molecules[SMILES])
                 for SMILES in SMILES_with_highest_number_of_crosschecks
             ]
+            for unresolved_molecule in unresolved_molecules:
+                unresolved_molecule.name_flags = self._audit_names(
+                    names_identifiers, names_modes, unresolved_molecule
+                )
             if include_evidence:
                 return self._build_resolution_result(
                     best_molecule=None,
