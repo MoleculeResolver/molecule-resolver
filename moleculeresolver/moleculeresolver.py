@@ -71,9 +71,9 @@ _LABEL_NOTATION_RETRY = threading.local()
 
 # how well a result honours the label its name claims; lower is better
 _LABEL_RANK_FLAGS = (
-    ("label_dropped", 2),
-    ("label_count_mismatch", 2),
-    ("label_position_ambiguous", 1),
+    ("isotope_label_missing", 2),
+    ("isotope_count_mismatch", 2),
+    ("isotope_position_ambiguous", 1),
 )
 
 # service functions, bound to MoleculeResolver below
@@ -829,10 +829,10 @@ class MoleculeResolver(
         """Run a search and, if the label a name claims is not honoured, try harder.
 
         1. Retry with the label rewritten in suffix notation (``d3-atropine`` ->
-           ``atropine-d3``) as further names; such results carry ``name_rewritten``.
+           ``atropine-d3``) as further names; such results carry ``result_name_rewritten``.
         2. If still no structure carries the label, and the label covers every atom of
            its element (``L-Lysine-13C6,15N2``), resolve the unlabelled parent and
-           label it; such results carry ``label_built``.
+           label it; such results carry ``result_built_from_parent``.
 
         A later step replaces the result only if it honours the label better.
         """
@@ -876,7 +876,7 @@ class MoleculeResolver(
                 **kwargs,
             )
             if self._label_rank(retried) < rank:
-                self._add_name_flag(retried, "name_rewritten")
+                self._add_name_flag(retried, "result_name_rewritten")
                 result, rank = retried, self._label_rank(retried)
         if rank >= 2:
             built, parent_result = self._build_uniformly_labelled(
@@ -961,7 +961,7 @@ class MoleculeResolver(
                 identifier,
             )
             molecule.name_flags = self._audit_names([identifier], ["name"], molecule)
-            molecule.name_flags.append("label_built")
+            molecule.name_flags.append("result_built_from_parent")
             return molecule, parent_result
         return None, None
 

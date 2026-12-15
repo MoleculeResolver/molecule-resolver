@@ -9,21 +9,30 @@ flags instead of passing silently.
 
 Flags (see ``docs/name_diagnostics.md``):
 
-- ``label_dropped``: the name claims an isotopic label, the structure has none.
-- ``label_count_mismatch``: labelled, but not with the counts the name claims.
-- ``label_position_unverified``: the counts match; the positions are not given by
+- ``isotope_label_missing``: the name claims an isotopic label, the structure has none.
+- ``isotope_count_mismatch``: labelled, but not with the counts the name claims.
+- ``isotope_position_unverified``: the counts match; the positions are not given by
   the name and come from the source. Not raised when every atom of a labelled
   element is labelled (``Urea-13C``, ``L-Lysine-13C6,15N2``): then there is no
   position to choose.
-- ``label_unexpected``: the structure is labelled, the name claims no label.
-- ``label_position_ambiguous``: OPSIN reported ``APPEARS_AMBIGUOUS``.
+- ``isotope_label_unexpected``: the structure is labelled, the name claims no label.
+- ``isotope_position_ambiguous``: OPSIN reported ``APPEARS_AMBIGUOUS``.
 - ``stereo_descriptor_ignored``: OPSIN reported ``STEREOCHEMISTRY_IGNORED``.
-- ``rotation_only_unresolved``: the name gives only (+)/(-) and the structure has
+- ``stereo_rotation_only``: the name gives only (+)/(-) and the structure has
   unassigned stereo elements.
-- ``stereo_from_convention``: the name carries no stereo descriptor, but the
+- ``stereo_rotation_in_name``: the name carries an optical-rotation descriptor
+  ((+), (-), d-, l-). It is a measured property and cannot be derived from a
+  structure, so the returned structure does not encode it, whether or not other
+  descriptors (``(+)-(R)-2-butanol``) fix the configuration. Informational; see
+  ``stereo_rotation_only`` for the case where it was load-bearing.
+- ``stereo_assumed_by_source``: the name carries no stereo descriptor, but the
   structure is fully specified, so the configuration was supplied by a convention
   of the source rather than by the name.
-- ``label_built``: no source had the labelled compound; the structure was built
+- ``ring_form_unspecified``: the name states neither a ring form nor an anomer
+  (``glucose``, ``D-ribose``) and the structure is a free monosaccharide, in its
+  open-chain or its hemiacetal (pyranose, furanose) form. The name does not say
+  which; see ``sugar_ring_form``.
+- ``result_built_from_parent``: no source had the labelled compound; the structure was built
   from the unlabelled parent, which is possible only when the label covers every
   atom of its element (see ``apply_uniform_label``).
 """
@@ -253,6 +262,20 @@ def stereo_descriptor_class(name: Optional[str], parse: Optional[NameParse] = No
     return "none"
 
 
+def name_has_rotation_descriptor(name: Optional[str], parse: Optional[NameParse] = None) -> bool:
+    """Whether a name carries an optical-rotation descriptor, alone or with others.
+
+    A racemic ``(+/-)`` or ``(±)`` is not a rotation: it states the stereochemistry.
+    """
+    if not name:
+        return False
+    if parse is not None and parse.parsed:
+        if "opticalRotation" not in parse.stereo_types:
+            return False
+        return not all(_RACEMIC_ROTATION.search(t) for t in parse.stereo_tokens)
+    return bool(_ROTATION_DESCRIPTOR.search(name)) and not _RACEMIC_ROTATION.search(name)
+
+
 def stereo_counts(mol: Chem.rdchem.Mol) -> tuple[int, int]:
     """Return (stereo elements, unassigned stereo elements) of a molecule.
 
@@ -288,6 +311,101 @@ def parse_opsin_cli_diagnostics(stderr: str) -> list[str]:
     return name_diagnostics_from_text(stderr)
 
 
+# --- ring form of free monosaccharides --------------------------------------
+
+# A name states a ring form or an anomer: pyranose, furanose, aldehydo-/keto-,
+# alpha-/beta-, systematic open-chain names (hex-2-ulose, heptose), Glcp/Glcf.
+_RING_FORM_STATED = regex.compile(
+    r"pyranos|furanos|septanos|aldehydo|keto-|open[- ]?chain|acyclic"
+    r"|(?<![A-Za-z])(?:alpha|beta|α|β)[-\s]"
+    r"|(?:tet|pent|hex|hept)(?:-\d+-ul)?ose"
+    r"|\b[A-Z][a-z]{2}[pf]\b",
+    regex.IGNORECASE,
+)
+
+
+def name_states_ring_form(name: Optional[str]) -> bool:
+    """True if a name states a ring form or an anomer (``D-glucopyranose``,
+    ``alpha-D-glucose``, ``aldehydo-D-glucose``, ``D-arabino-hex-2-ulose``)."""
+    return bool(name) and bool(_RING_FORM_STATED.search(name))
+
+
+_CARBONYL = Chem.MolFromSmarts("[CX3;!R]=O")
+
+
+def sugar_ring_form(SMILES: Optional[str]) -> Optional[dict]:
+    """Classify a free monosaccharide as open chain, pyranose or furanose.
+
+    A free monosaccharide here is a molecule of only C, H and O with 4 to 7 carbons
+    (so no disaccharides), nearly all of them bearing oxygen (at most two deoxy
+    positions), at least three hydroxyl groups, and either
+
+    - one carbonyl group and a hydroxyl group that could close a five- or
+      six-membered ring (open chain), or
+    - one ring of five or six atoms with one oxygen, whose anomeric carbon carries
+      a hydroxyl group (hemiacetal; a glycoside or a lactone does not qualify).
+
+    Returns:
+        ``{"form": "open-chain" | "pyranose" | "furanose", "anomer_assigned":
+        bool | None}`` (``None`` for the open chain, which has no anomeric
+        centre), or ``None`` if the structure is not a free monosaccharide.
+    """
+    mol = Chem.MolFromSmiles(SMILES, sanitize=True) if SMILES else None
+    if mol is None or len(Chem.GetMolFrags(mol)) != 1:
+        return None
+    symbols = {atom.GetSymbol() for atom in mol.GetAtoms()}
+    if not symbols <= {"C", "H", "O"}:
+        return None
+    carbons = [a for a in mol.GetAtoms() if a.GetSymbol() == "C"]
+    if not 4 <= len(carbons) <= 7:
+        return None
+    with_oxygen = sum(
+        1 for a in carbons if any(n.GetSymbol() == "O" for n in a.GetNeighbors())
+    )
+    hydroxyls = [
+        a for a in mol.GetAtoms()
+        if a.GetSymbol() == "O" and a.GetTotalNumHs() == 1 and a.GetDegree() == 1
+    ]
+    if with_oxygen < len(carbons) - 2 or len(hydroxyls) < 3:
+        return None
+    rings = mol.GetRingInfo().AtomRings()
+    if not rings:
+        carbonyls = mol.GetSubstructMatches(_CARBONYL)
+        if len(carbonyls) != 1:
+            return None
+        carbonyl_carbon = carbonyls[0][0]
+        distances = Chem.GetDistanceMatrix(mol)
+        if not any(distances[carbonyl_carbon][o.GetIdx()] in (4, 5) for o in hydroxyls):
+            return None
+        return {"form": "open-chain", "anomer_assigned": None}
+    if len(rings) != 1 or len(rings[0]) not in (5, 6):
+        return None
+    ring = rings[0]
+    ring_oxygens = [i for i in ring if mol.GetAtomWithIdx(i).GetSymbol() == "O"]
+    if len(ring_oxygens) != 1:
+        return None
+    anomeric = [
+        i for i in ring
+        if mol.GetAtomWithIdx(i).GetSymbol() == "C"
+        and any(n.GetIdx() in ring_oxygens for n in mol.GetAtomWithIdx(i).GetNeighbors())
+        and any(n.GetIdx() in {h.GetIdx() for h in hydroxyls}
+                for n in mol.GetAtomWithIdx(i).GetNeighbors())
+    ]
+    if len(anomeric) != 1 or any(
+        b.GetBondType() == Chem.BondType.DOUBLE for b in mol.GetBonds()
+    ):
+        return None
+    centres = {
+        idx for idx, _ in Chem.FindMolChiralCenters(
+            mol, includeUnassigned=False, useLegacyImplementation=False
+        )
+    }
+    return {
+        "form": "pyranose" if len(ring) == 6 else "furanose",
+        "anomer_assigned": anomeric[0] in centres,
+    }
+
+
 def audit_name_against_structure(
     name: Optional[str],
     SMILES: Optional[str],
@@ -308,9 +426,12 @@ def audit_name_against_structure(
     flags: list[str] = []
     diagnostics = set(diagnostics)
     if "APPEARS_AMBIGUOUS" in diagnostics:
-        flags.append("label_position_ambiguous")
+        flags.append("isotope_position_ambiguous")
     if "STEREOCHEMISTRY_IGNORED" in diagnostics:
         flags.append("stereo_descriptor_ignored")
+
+    if name_has_rotation_descriptor(name, parse):
+        flags.append("stereo_rotation_in_name")
 
     mol = Chem.MolFromSmiles(SMILES, sanitize=True) if SMILES else None
     if mol is None or not name:
@@ -320,20 +441,22 @@ def audit_name_against_structure(
     actual = isotope_inventory(mol)
     if claimed:
         if not actual:
-            flags.append("label_dropped")
+            flags.append("isotope_label_missing")
         elif claimed != actual:
-            flags.append("label_count_mismatch")
+            flags.append("isotope_count_mismatch")
         elif not label_positions_determined(mol, claimed):
-            flags.append("label_position_unverified")
+            flags.append("isotope_position_unverified")
     elif actual:
-        flags.append("label_unexpected")
+        flags.append("isotope_label_unexpected")
 
     descriptor_class = stereo_descriptor_class(name, parse)
     total, unassigned = stereo_counts(mol)
     if descriptor_class == "rotation_only" and unassigned:
-        flags.append("rotation_only_unresolved")
+        flags.append("stereo_rotation_only")
     elif descriptor_class == "none" and total and not unassigned:
-        flags.append("stereo_from_convention")
+        flags.append("stereo_assumed_by_source")
+    if not name_states_ring_form(name) and sugar_ring_form(SMILES) is not None:
+        flags.append("ring_form_unspecified")
     return flags
 
 

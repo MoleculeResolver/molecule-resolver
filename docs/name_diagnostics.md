@@ -40,23 +40,35 @@ is a configuration, the `2H` of `2H-pyran` indicated hydrogen, and the `S` of
 gave (mode `"name"`) with the structure they return. They list what the names did not
 determine in `name_flags`. The flags are computed for each call and are not cached.
 
-| Flag | Meaning |
-|---|---|
-| `label_dropped` | The name claims an isotopic label; the structure has none. |
-| `label_count_mismatch` | The structure is labelled, but not with the counts the name claims. |
-| `label_position_unverified` | The counts match. The positions come from the source, not from the name. Not raised when the label covers every atom of its element (`Urea-13C`, `L-Lysine-13C6,15N2`), since then there is no position to choose. |
-| `label_unexpected` | The structure is labelled, but the name claims no label. |
-| `label_position_ambiguous` | OPSIN reported `APPEARS_AMBIGUOUS`: it placed the label arbitrarily. |
-| `stereo_descriptor_ignored` | OPSIN reported `STEREOCHEMISTRY_IGNORED`, e.g. for (+)/(-). |
-| `rotation_only_unresolved` | The name gives only (+)/(-) and the structure has unassigned stereo elements. |
-| `stereo_from_convention` | The name has no stereo descriptor, but the structure is fully specified. |
-| `label_built` | No source had the labelled compound. The structure was built by labelling the unlabelled parent, which is done only when the label covers every atom of its element. `additional_information` names the parent and the service it came from; `CAS` is empty. |
-| `name_rewritten` | Found only after the label was rewritten in suffix notation (`d3-atropine` as `atropine-d3`). |
+| Flag | Severity | Meaning |
+|---|---|---|
+| `isotope_label_missing` | wrong | The name claims an isotopic label; the structure has none. |
+| `isotope_count_mismatch` | wrong | The structure is labelled, but not with the counts the name claims. |
+| `isotope_position_unverified` | check | The counts match. The positions come from the source, not from the name. Not raised when the label covers every atom of its element (`Urea-13C`, `L-Lysine-13C6,15N2`), since then there is no position to choose. |
+| `isotope_label_unexpected` | wrong | The structure is labelled, but the name claims no label. |
+| `isotope_position_ambiguous` | check | OPSIN reported `APPEARS_AMBIGUOUS`: it placed the label arbitrarily. |
+| `stereo_descriptor_ignored` | info | OPSIN reported `STEREOCHEMISTRY_IGNORED`, e.g. for (+)/(-). |
+| `stereo_rotation_in_name` | info | The name carries (+), (-), d- or l-. This is a measured property that cannot be derived from a structure, so the returned structure never encodes it, even when an (R)/(S) fixes the configuration. Informational. Racemic (+/-) does not count. |
+| `stereo_rotation_only` | check | The name gives only (+)/(-) and the structure has unassigned stereo elements. |
+| `stereo_assumed_by_source` | check | The name has no stereo descriptor, but the structure is fully specified. |
+| `ring_form_unspecified` | check | The name states neither a ring form nor an anomer (`glucose`, `D-ribose`), and the structure is a free monosaccharide (open chain, pyranose or furanose). The name does not say which; services differ (OPSIN and CIR return the open chain, PubChem the pyranose), and the InChIKeys differ in the connectivity block. `chem.name_claims.sugar_ring_form(smiles)` tells which form was returned and whether the anomeric centre is assigned. Disaccharides, glycosides and sugar derivatives are not flagged. |
+| `result_built_from_parent` | info | No source had the labelled compound. The structure was built by labelling the unlabelled parent, which is done only when the label covers every atom of its element. `additional_information` names the parent and the service it came from; `CAS` is empty. |
+| `result_name_rewritten` | info | Found only after the label was rewritten in suffix notation (`d3-atropine` as `atropine-d3`). |
+
+Flags are named `<topic>_<what happened>`; topics are `isotope`, `stereo`, `ring` and
+`result` (how the structure was obtained). Severity: **wrong** means the structure
+contradicts the name; **check** means the name does not fix the answer, so the source or
+parser made a choice; **info** is a fact about the name or the route taken. Use
+`moleculeresolver.chem.flags.flag_severity(flag)` to look it up.
+
+Up to 1.1.0 the flags had other names (`label_dropped`, `label_position_unverified`, ...).
+`flag in molecule.name_flags` still accepts them, with a `DeprecationWarning`, until 1.3;
+`chem.flags.DEPRECATED_FLAG_ALIASES` maps old to new.
 
 ```python
 with MoleculeResolver() as mr:
     m = mr.find_single_molecule(["Caffeine-d9"], ["name"])
-    m.name_flags  # e.g. ["label_position_unverified"]
+    m.name_flags  # e.g. ["isotope_position_unverified"]
 ```
 
 Labels are read from the name in the usual notations: `-d9`/`-D9`, `d3-`, `[2H9]`,
@@ -83,7 +95,7 @@ outranks a structure derived from the name:
   it arbitrarily, and a name gives the label in another notation (`d3-atropine`,
   `(2H3)atropine`, `[2H9]-caffeine`), the search is repeated with the label rewritten in
   suffix notation as a further name (`label_notation_variants`). The retry result is
-  used only if it honours the label better, and carries `name_rewritten`. The rewrite
+  used only if it honours the label better, and carries `result_name_rewritten`. The rewrite
   moves the label, it never changes it, and names that state locants
   (`Testosterone-16,16,17-d3`) are not rewritten. `expand_name_heuristically` adds the
   same variant, ahead of any variant that drops the label.
@@ -91,7 +103,7 @@ outranks a structure derived from the name:
   covers every atom of its element, so that the name fully determines its positions
   (`L-Lysine-13C6,15N2`: lysine has six C and two N; `Benzene-d6`), the unlabelled
   parent (`L-Lysine`) is resolved with the same services and strategy and labelled
-  (`apply_uniform_label`). The result carries `label_built`, its
+  (`apply_uniform_label`). The result carries `result_built_from_parent`, its
   `additional_information` starts with `label built:` and names the parent and its
   service, and it has no CAS number, since the parent's would be wrong. A label that
   covers only some atoms of an element (`Caffeine-d9`: nine of ten H) is never placed;

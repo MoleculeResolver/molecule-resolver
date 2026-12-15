@@ -51,7 +51,7 @@ def test_label_is_kept_or_flagged(resolver, row):
         return
     if row["Expected_Label"]:
         assert structure_carries_claimed_label(name, molecule.SMILES) or (
-            {"label_dropped", "label_count_mismatch"} & set(molecule.name_flags)
+            {"isotope_label_missing", "isotope_count_mismatch"} & set(molecule.name_flags)
         )
     else:
-        assert "label_unexpected" not in molecule.name_flags
+        assert "isotope_label_unexpected" not in molecule.name_flags

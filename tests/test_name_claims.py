@@ -17,8 +17,10 @@ from moleculeresolver.chem.name_claims import (
     NameParse,
     name_parse_from_opsin_xml,
     name_diagnostics_from_text,
+    name_states_ring_form,
     stereo_descriptor_class,
     structure_carries_claimed_label,
+    sugar_ring_form,
 )
 from moleculeresolver.molecule import Molecule
 from moleculeresolver.services.opsin import (
@@ -93,39 +95,55 @@ def test_stereo_descriptor_class(name, expected):
 
 
 def test_audit_label_dropped():
-    assert "label_dropped" in audit_name_against_structure("Caffeine-d9", CAFFEINE)
+    assert "isotope_label_missing" in audit_name_against_structure("Caffeine-d9", CAFFEINE)
 
 
 def test_audit_label_counts_match_but_positions_unverified():
     flags = audit_name_against_structure("Caffeine-d9", CAFFEINE_D9)
-    assert flags == ["label_position_unverified"]
+    assert flags == ["isotope_position_unverified"]
 
 
 def test_audit_label_count_mismatch_and_unexpected_label():
-    assert "label_count_mismatch" in audit_name_against_structure(
+    assert "isotope_count_mismatch" in audit_name_against_structure(
         "Caffeine-d3", CAFFEINE_D9
     )
-    assert "label_unexpected" in audit_name_against_structure("Caffeine", CAFFEINE_D9)
+    assert "isotope_label_unexpected" in audit_name_against_structure("Caffeine", CAFFEINE_D9)
 
 
 def test_audit_reports_opsin_diagnostics():
     flags = audit_name_against_structure(
         "Caffeine-d9", CAFFEINE_D9_OPSIN, ["APPEARS_AMBIGUOUS"]
     )
-    assert flags[0] == "label_position_ambiguous"
+    assert flags[0] == "isotope_position_ambiguous"
 
 
 def test_audit_stereo_from_convention_and_rotation_only():
-    assert "stereo_from_convention" in audit_name_against_structure(
+    assert "stereo_assumed_by_source" in audit_name_against_structure(
         "alanine", "C[C@H](N)C(=O)O"
     )
-    assert "stereo_from_convention" not in audit_name_against_structure(
+    assert "stereo_assumed_by_source" not in audit_name_against_structure(
         "L-alanine", "C[C@H](N)C(=O)O"
     )
     # unassigned centres: honest, nothing chosen
     assert audit_name_against_structure("lactic acid", "CC(O)C(=O)O") == []
-    assert "rotation_only_unresolved" in audit_name_against_structure(
+    assert "stereo_rotation_only" in audit_name_against_structure(
         "(-)-menthol", "CC(C)C1CCC(C)CC1O"
+    )
+
+
+def test_audit_optical_rotation_in_name():
+    menthol = audit_name_against_structure("(-)-menthol", "CC(C)C1CCC(C)CC1O")
+    assert "stereo_rotation_in_name" in menthol
+    assert "stereo_rotation_only" in menthol
+    # an (R) fixes the structure: the rotation is still in the name, not load-bearing
+    butanol = audit_name_against_structure("(+)-(R)-2-butanol", "CC[C@@H](C)O")
+    assert "stereo_rotation_in_name" in butanol
+    assert "stereo_rotation_only" not in butanol
+    assert "stereo_rotation_in_name" not in audit_name_against_structure(
+        "(R)-2-butanol", "CC[C@@H](C)O"
+    )
+    assert "stereo_rotation_in_name" not in audit_name_against_structure(
+        "(+/-)-menthol", "CC(C)C1CCC(C)CC1O"
     )
 
 
@@ -232,7 +250,7 @@ def test_first_hit_skips_an_unlabelled_hit_for_a_labelled_name(monkeypatch):
     result = mr.find_single_molecule(["Caffeine-d9"], ["name"])
     assert calls == ["svc1", "svc2"]
     assert result.service == "svc2"
-    assert result.name_flags == ["label_position_unverified"]
+    assert result.name_flags == ["isotope_position_unverified"]
 
 
 def test_first_hit_prefers_registry_label_over_opsin_placement(monkeypatch):
@@ -260,14 +278,14 @@ def test_first_hit_falls_back_and_flags_when_no_service_keeps_the_label(monkeypa
     # a labelled, arbitrarily placed structure beats the unlabelled parent
     assert result.service == "opsin"
     assert result.name_flags == [
-        "label_position_ambiguous",
-        "label_position_unverified",
+        "isotope_position_ambiguous",
+        "isotope_position_unverified",
     ]
 
     mr, _ = _resolver(monkeypatch, {"svc1": _adapter_result(CAFFEINE), "svc2": None})
     result = mr.find_single_molecule(["Caffeine-d9"], ["name"])
     assert result.service == "svc1"
-    assert result.name_flags == ["label_dropped"]
+    assert result.name_flags == ["isotope_label_missing"]
 
 
 def test_unlabelled_name_is_unaffected(monkeypatch):
@@ -346,8 +364,8 @@ def test_label_in_other_notation_is_retried_in_suffix_notation(monkeypatch):
     )
     result = mr.find_single_molecule(["[2H9]-caffeine"], ["name"])
     assert _same(result.SMILES, CAFFEINE_D9)
-    assert "name_rewritten" in result.name_flags
-    assert "label_position_unverified" in result.name_flags
+    assert "result_name_rewritten" in result.name_flags
+    assert "isotope_position_unverified" in result.name_flags
     # first pass with the name as given, retry with the rewritten name added
     assert queried[0] == ["[2H9]-caffeine"]
     assert queried[-1] == ["[2H9]-caffeine", "caffeine-d9"]
@@ -366,8 +384,8 @@ def test_retry_replaces_an_ambiguous_opsin_placement(monkeypatch):
     monkeypatch.setattr(mr, "_resolve_service_with_adapter", fake_resolve)
     result = mr.find_single_molecule(["[2H9]-caffeine"], ["name"])
     assert _same(result.SMILES, CAFFEINE_D9)
-    assert "label_position_ambiguous" not in result.name_flags
-    assert "name_rewritten" in result.name_flags
+    assert "isotope_position_ambiguous" not in result.name_flags
+    assert "result_name_rewritten" in result.name_flags
 
 
 def test_no_retry_when_the_label_is_honoured_or_nothing_to_rewrite(monkeypatch):
@@ -375,7 +393,7 @@ def test_no_retry_when_the_label_is_honoured_or_nothing_to_rewrite(monkeypatch):
         monkeypatch, {"svc1": {"[2H9]-caffeine": CAFFEINE_D9}}
     )
     result = mr.find_single_molecule(["[2H9]-caffeine"], ["name"])
-    assert result.name_flags == ["label_position_unverified"]
+    assert result.name_flags == ["isotope_position_unverified"]
     assert queried == [["[2H9]-caffeine"]]
 
     mr, queried = _name_dependent_resolver(monkeypatch, {"svc1": {}})
@@ -390,8 +408,8 @@ def test_retry_result_is_kept_only_if_it_honours_the_label_better(monkeypatch):
         {"svc1": {"d3-atropine": CAFFEINE, "atropine-d3": CAFFEINE}},
     )
     result = mr.find_single_molecule(["d3-atropine"], ["name"])
-    assert result.name_flags == ["label_dropped"]
-    assert "name_rewritten" not in result.name_flags
+    assert result.name_flags == ["isotope_label_missing"]
+    assert "result_name_rewritten" not in result.name_flags
 
 
 LYSINE = "NCCCC[C@H](N)C(=O)O"
@@ -438,7 +456,7 @@ def test_label_position_is_not_unverified_when_every_atom_is_labelled():
     assert audit_name_against_structure("Urea-13C", "N[13C](N)=O") == []
     assert audit_name_against_structure("Glycine-15N", "[15NH2]CC(=O)O") == []
     assert audit_name_against_structure("Glycine-2-13C", "NC[13C](=O)O") == [
-        "label_position_unverified"
+        "isotope_position_unverified"
     ]
 
 
@@ -448,7 +466,7 @@ def test_label_is_built_on_the_parent_when_no_source_has_the_labelled_compound(m
     )
     result = mr.find_single_molecule(["L-Lysine-13C6,15N2"], ["name"])
     assert _same(result.SMILES, LYSINE_13C6_15N2)
-    assert result.name_flags == ["label_built"]
+    assert result.name_flags == ["result_built_from_parent"]
     assert result.CAS == []
     assert result.additional_information.startswith("label built: 13C6,15N2")
     assert "'L-Lysine' (svc1)" in result.additional_information
@@ -466,7 +484,7 @@ def test_label_is_not_built_when_a_source_has_the_labelled_compound(monkeypatch)
         {"svc1": {"L-Lysine-13C6,15N2": LYSINE_13C6_15N2, "L-Lysine": LYSINE}},
     )
     result = mr.find_single_molecule(["L-Lysine-13C6,15N2"], ["name"])
-    assert "label_built" not in result.name_flags
+    assert "result_built_from_parent" not in result.name_flags
     assert queried == [["L-Lysine-13C6,15N2"]]
 
 
@@ -648,4 +666,118 @@ def test_built_label_keeps_the_evidence_return_type(monkeypatch):
     result = mr._with_label_notation_retry(search, ["L-Lysine-13C6,15N2"], ["name"], {})
     assert isinstance(result, ResolutionResult)
     assert _same(result.best_molecule.SMILES, LYSINE_13C6_15N2)
-    assert "label_built" in result.best_molecule.name_flags
+    assert "result_built_from_parent" in result.best_molecule.name_flags
+
+
+# --- ring form of free monosaccharides --------------------------------------
+
+GLUCOSE_OPEN = "O=C[C@H](O)[C@@H](O)[C@H](O)[C@H](O)CO"
+GLUCOSE_PYRANOSE = "C([C@@H]1[C@H]([C@@H]([C@H](C(O1)O)O)O)O)O"
+ALPHA_GLUCOSE = "OC[C@H]1O[C@H](O)[C@H](O)[C@@H](O)[C@@H]1O"
+RIBOFURANOSE = "OC[C@H]1OC(O)[C@H](O)[C@@H]1O"
+FRUCTOSE_OPEN = "OC[C@@H](O)[C@@H](O)[C@H](O)C(=O)CO"
+LACTOSE = "OC[C@H]1O[C@@H](O[C@H]2[C@H](O)[C@@H](O)C(O)O[C@@H]2CO)[C@H](O)[C@@H](O)[C@H]1O"
+
+
+@pytest.mark.parametrize(
+    "smiles, form, anomer",
+    [
+        (GLUCOSE_OPEN, "open-chain", None),
+        (GLUCOSE_PYRANOSE, "pyranose", False),
+        (ALPHA_GLUCOSE, "pyranose", True),
+        (RIBOFURANOSE, "furanose", False),
+        (FRUCTOSE_OPEN, "open-chain", None),
+        ("O=C[CH2][C@@H](O)[C@H](O)[C@H](O)CO", "open-chain", None),  # 2-deoxy sugar
+    ],
+)
+def test_sugar_ring_form(smiles, form, anomer):
+    result = sugar_ring_form(smiles)
+    assert result == {"form": form, "anomer_assigned": anomer}
+
+
+@pytest.mark.parametrize(
+    "smiles",
+    [
+        "OC[C@H](O)C=O",  # glyceraldehyde: too small to cyclise
+        "OCC(=O)CO",  # dihydroxyacetone
+        "OCCCC=O",  # 4-hydroxybutanal: not a sugar
+        "OC[C@H](O)[C@@H](O)[C@H](O)[C@H](O)CO",  # glucitol: no carbonyl
+        "CO[C@@H]1O[C@H](CO)[C@@H](O)[C@H](O)[C@H]1O",  # glycoside
+        "OC[C@H]1OC(=O)[C@H](O)[C@@H](O)[C@@H]1O",  # lactone
+        "OP(=O)(O)OC[C@H]1OC(O)[C@H](O)[C@@H](O)[C@@H]1O",  # phosphate
+        LACTOSE,  # disaccharide
+        "C[C@]12CC[C@H]3[C@@H](CCC4=CC(=O)CC[C@@]34C)[C@@H]1CC[C@@H]2O",
+        "CCO",
+        "",
+    ],
+)
+def test_sugar_ring_form_rejects_non_sugars(smiles):
+    assert sugar_ring_form(smiles) is None
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "D-glucopyranose",
+        "D-ribofuranose",
+        "aldehydo-D-glucose",
+        "alpha-D-glucose",
+        "beta-D-glucopyranose",
+        "D-arabino-hex-2-ulose",
+        "open-chain glucose",
+    ],
+)
+def test_name_states_ring_form(name):
+    assert name_states_ring_form(name)
+
+
+@pytest.mark.parametrize("name", ["glucose", "D-glucose", "L-arabinose", "dextrose", "Glucose-13C6"])
+def test_name_does_not_state_ring_form(name):
+    assert not name_states_ring_form(name)
+
+
+def test_audit_ring_form_unspecified_for_bare_sugar_names():
+    for smiles in (GLUCOSE_OPEN, GLUCOSE_PYRANOSE):
+        assert "ring_form_unspecified" in audit_name_against_structure("glucose", smiles)
+    assert "ring_form_unspecified" in audit_name_against_structure("D-fructose", FRUCTOSE_OPEN)
+
+
+def test_audit_ring_form_flags_labelled_sugar():
+    labelled = "O=[13CH][13C@H](O)[13C@@H](O)[13C@H](O)[13C@H](O)[13CH2]O"
+    flags = audit_name_against_structure("Glucose-13C6", labelled)
+    assert "ring_form_unspecified" in flags
+
+
+def test_audit_ring_form_not_flagged_when_name_states_it():
+    assert "ring_form_unspecified" not in audit_name_against_structure(
+        "alpha-D-glucose", ALPHA_GLUCOSE
+    )
+    assert "ring_form_unspecified" not in audit_name_against_structure(
+        "D-ribofuranose", RIBOFURANOSE
+    )
+    assert "ring_form_unspecified" not in audit_name_against_structure(
+        "aldehydo-D-glucose", GLUCOSE_OPEN
+    )
+
+
+def test_audit_ring_form_not_flagged_for_other_molecules():
+    assert "ring_form_unspecified" not in audit_name_against_structure("lactose", LACTOSE)
+    assert "ring_form_unspecified" not in audit_name_against_structure("caffeine", CAFFEINE)
+
+
+def test_flag_aliases_and_severity():
+    import warnings
+    from moleculeresolver.chem.flags import (
+        DEPRECATED_FLAG_ALIASES, FLAG_SEVERITY, flag_severity)
+    from moleculeresolver.molecule import Molecule
+
+    assert set(DEPRECATED_FLAG_ALIASES.values()) <= set(FLAG_SEVERITY)
+    assert flag_severity("label_dropped") == "wrong"
+    m = Molecule(name_flags=["isotope_label_missing"])
+    m.name_flags.append("stereo_rotation_in_name")
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        assert "label_dropped" in m.name_flags
+        assert "optical_rotation_in_name" in m.name_flags
+        assert "label_built" not in m.name_flags
+    assert len(w) == 3 and w[0].category is DeprecationWarning

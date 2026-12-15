@@ -2,6 +2,8 @@ from dataclasses import dataclass, field
 from typing import Optional, List, Dict, Any
 import copy
 
+from .chem.flags import FlagList
+
 
 @dataclass
 class Molecule:
@@ -28,8 +30,8 @@ class Molecule:
         found_molecules (Optional[list]): A list of related molecules found during processing.
 
         name_flags (Optional[list[str]]): Where the structure was resolved from a name,
-            the choices the name did not determine (e.g. "label_position_unverified",
-            "stereo_from_convention"); see docs/name_diagnostics.md. Not cached.
+            the choices the name did not determine (e.g. "isotope_position_unverified",
+            "stereo_assumed_by_source"); see docs/name_diagnostics.md. Not cached.
     """
 
     SMILES: Optional[str] = None
@@ -45,6 +47,12 @@ class Molecule:
     # how each given name was read: {"parsed_by": "opsin"|"regex", "label": "D9",
     # "stereo": "explicit"|"rotation_only"|"none"}; not cached
     name_interpretation: Optional[Dict[str, Dict[str, str]]] = field(default_factory=dict)
+
+    def __setattr__(self, key, value):
+        # old flag names still work in `flag in molecule.name_flags` (see chem/flags.py)
+        if key == "name_flags" and value is not None and not isinstance(value, FlagList):
+            value = FlagList(value)
+        super().__setattr__(key, value)
 
     def to_dict(self, found_molecules: Optional[str] = 'recursive') -> Dict[str, Any]:
         """

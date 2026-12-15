@@ -5,7 +5,24 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.2.0] - 2026-12-15
+
+### Changed
+
+- **Flag names are now uniform**: `<topic>_<what happened>` with topics `isotope`, `stereo`,
+  `ring` and `result`. Renamed: `label_dropped` → `isotope_label_missing`, `label_count_mismatch` → `isotope_count_mismatch`, `label_unexpected` → `isotope_label_unexpected`, `label_position_unverified` → `isotope_position_unverified`, `label_position_ambiguous` → `isotope_position_ambiguous`, `stereo_from_convention` → `stereo_assumed_by_source`, `rotation_only_unresolved` → `stereo_rotation_only`, `optical_rotation_in_name` → `stereo_rotation_in_name`, `label_built` → `result_built_from_parent`, `name_rewritten` → `result_name_rewritten`.
+  The old names still work in `flag in molecule.name_flags`, with a `DeprecationWarning`,
+  until 1.3 (`chem.flags.DEPRECATED_FLAG_ALIASES`).
+- Flags have a severity (`wrong`, `check`, `info`): `chem.flags.flag_severity`.
+
+### Added
+
+- `name_flags` gains `stereo_rotation_in_name`: the name carries (+), (-), d- or l-, a
+  measured property that no structure encodes (informational; `stereo_rotation_only`
+  marks the case where it was the only stereo information).
+- `name_flags` gains `ring_form_unspecified`: the name states neither a ring form nor an
+  anomer (`glucose`, `D-ribose`) and the structure is a free monosaccharide in its open-chain
+  or hemiacetal form. `chem.name_claims.sugar_ring_form` classifies the form returned.
 
 ## [1.1.0] - 2026-12-15
 
