@@ -5,6 +5,24 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-22
+
+### Fixed
+
+- `ring_form_unspecified` / `chem.name_claims.sugar_ring_form`:
+  - aldonic acids (gluconic acid) and their esters are no longer taken for open-chain
+    sugars: only an aldehyde or ketone counts as the carbonyl, and only an alcohol OH,
+    not a carboxylic OH, as a ring-closing hydroxyl group.
+  - amino sugars (glucosamine, N-acetylglucosamine) and uronic acids (glucuronic acid)
+    are now recognised in both their open-chain and their hemiacetal form.
+  - a configurational stem (`D-arabino-hex-2-ulose`, `2-deoxy-D-erythro-pentose`,
+    `hexose`) no longer counts as stating the ring form; only `aldehydo-`, `keto-`,
+    `pyranose`, `furanose`, `open-chain` and an anomer do.
+  - the informal anomer prefix `a-`/`b-` before `D-`/`L-` (`a-D-glucose`) now counts as
+    stating the anomer, and only known abbreviations (`Glcp`, `GlcpNAc`, `Ribf`) count as
+    abbreviated ring forms, case-sensitively; before, any four-letter word ending in p or
+    f matched.
+
 ## [1.2.0] - 2026-12-15
 
 ### Changed
@@ -474,7 +492,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.1] - 2024-10-25
 
-[Unreleased]: https://github.com/MoleculeResolver/molecule-resolver/compare/1.1.0...HEAD
+[Unreleased]: https://github.com/MoleculeResolver/molecule-resolver/compare/1.2.1...HEAD
+[1.2.1]: https://github.com/MoleculeResolver/molecule-resolver/compare/1.2.0...1.2.1
+[1.2.0]: https://github.com/MoleculeResolver/molecule-resolver/compare/1.1.0...1.2.0
 [1.1.0]: https://github.com/MoleculeResolver/molecule-resolver/compare/1.0.0...1.1.0
 [1.0.0]: https://github.com/MoleculeResolver/molecule-resolver/compare/0.8.0...1.0.0
 [0.8.0]: https://github.com/MoleculeResolver/molecule-resolver/compare/0.7.0...0.8.0

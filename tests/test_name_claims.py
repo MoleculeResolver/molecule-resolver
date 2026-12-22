@@ -688,6 +688,12 @@ LACTOSE = "OC[C@H]1O[C@@H](O[C@H]2[C@H](O)[C@@H](O)C(O)O[C@@H]2CO)[C@H](O)[C@@H]
         (RIBOFURANOSE, "furanose", False),
         (FRUCTOSE_OPEN, "open-chain", None),
         ("O=C[CH2][C@@H](O)[C@H](O)[C@H](O)CO", "open-chain", None),  # 2-deoxy sugar
+        ("NC1C(O)OC(CO)C(O)C1O", "pyranose", False),  # glucosamine
+        ("O=CC(N)C(O)C(O)C(O)CO", "open-chain", None),  # glucosamine, open chain
+        ("CC(=O)N[C@@H]1[C@@H](O)[C@H](O)[C@@H](CO)O[C@H]1O", "pyranose", True),  # GlcNAc
+        ("CC(=O)NC(C=O)C(O)C(O)C(O)CO", "open-chain", None),  # GlcNAc, open chain
+        ("O=C(O)C1OC(O)C(O)C(O)C1O", "pyranose", False),  # glucuronic acid
+        ("O=CC(O)C(O)C(O)C(O)C(=O)O", "open-chain", None),  # glucuronic acid, open chain
     ],
 )
 def test_sugar_ring_form(smiles, form, anomer):
@@ -706,6 +712,14 @@ def test_sugar_ring_form(smiles, form, anomer):
         "OC[C@H]1OC(=O)[C@H](O)[C@@H](O)[C@@H]1O",  # lactone
         "OP(=O)(O)OC[C@H]1OC(O)[C@H](O)[C@@H](O)[C@@H]1O",  # phosphate
         LACTOSE,  # disaccharide
+        "O=C(O)[C@H](O)[C@@H](O)[C@H](O)[C@H](O)CO",  # gluconic acid: the C=O is an acid
+        "COC(=O)C(O)C(O)C(O)C(O)CO",  # methyl gluconate: ester
+        "NC(=O)C(O)C(O)C(O)C(O)CO",  # gluconamide: amide
+        "O=C(O)CC(C(=O)O)C(=O)C(=O)O",  # oxalosuccinic acid: acid OH is not an alcohol
+        "NC1OC(CO)C(O)C(O)C1O",  # glucosylamine: N-glycoside
+        "CNCC(O)C(O)C(O)C(O)CO",  # N-methylglucamine
+        "OCC(O)C1OC(=O)C(O)=C1O",  # ascorbic acid
+        "OC1C(O)C(O)C(O)C(O)C1O",  # inositol: no ring oxygen
         "C[C@]12CC[C@H]3[C@@H](CCC4=CC(=O)CC[C@@]34C)[C@@H]1CC[C@@H]2O",
         "CCO",
         "",
@@ -723,15 +737,35 @@ def test_sugar_ring_form_rejects_non_sugars(smiles):
         "aldehydo-D-glucose",
         "alpha-D-glucose",
         "beta-D-glucopyranose",
-        "D-arabino-hex-2-ulose",
         "open-chain glucose",
+        "keto-D-fructose",
+        "a-D-glucose",
+        "b-L-fucose",
+        "Glcp",
+        "beta-D-GlcpNAc",
     ],
 )
 def test_name_states_ring_form(name):
     assert name_states_ring_form(name)
 
 
-@pytest.mark.parametrize("name", ["glucose", "D-glucose", "L-arabinose", "dextrose", "Glucose-13C6"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "glucose",
+        "D-glucose",
+        "L-arabinose",
+        "dextrose",
+        "Glucose-13C6",
+        "glucosamine",
+        # a configurational stem does not state the ring form
+        "D-arabino-hex-2-ulose",
+        "2-deoxy-D-erythro-pentose",
+        "hexose",
+        # not a sugar abbreviation
+        "Deep",
+    ],
+)
 def test_name_does_not_state_ring_form(name):
     assert not name_states_ring_form(name)
 
@@ -763,6 +797,14 @@ def test_audit_ring_form_not_flagged_when_name_states_it():
 def test_audit_ring_form_not_flagged_for_other_molecules():
     assert "ring_form_unspecified" not in audit_name_against_structure("lactose", LACTOSE)
     assert "ring_form_unspecified" not in audit_name_against_structure("caffeine", CAFFEINE)
+    assert "ring_form_unspecified" not in audit_name_against_structure(
+        "gluconic acid", "O=C(O)[C@H](O)[C@@H](O)[C@H](O)[C@H](O)CO"
+    )
+
+
+def test_audit_ring_form_flags_amino_sugar():
+    flags = audit_name_against_structure("D-glucosamine", "NC1C(O)OC(CO)C(O)C1O")
+    assert "ring_form_unspecified" in flags
 
 
 def test_flag_aliases_and_severity():

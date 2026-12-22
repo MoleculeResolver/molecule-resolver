@@ -29,9 +29,9 @@ Flags (see ``docs/name_diagnostics.md``):
   structure is fully specified, so the configuration was supplied by a convention
   of the source rather than by the name.
 - ``ring_form_unspecified``: the name states neither a ring form nor an anomer
-  (``glucose``, ``D-ribose``) and the structure is a free monosaccharide, in its
-  open-chain or its hemiacetal (pyranose, furanose) form. The name does not say
-  which; see ``sugar_ring_form``.
+  (``glucose``, ``D-ribose``) and the structure is a free monosaccharide (including
+  amino sugars and uronic acids), in its open-chain or its hemiacetal (pyranose,
+  furanose) form. The name does not say which; see ``sugar_ring_form``.
 - ``result_built_from_parent``: no source had the labelled compound; the structure was built
   from the unlabelled parent, which is possible only when the label covers every
   atom of its element (see ``apply_uniform_label``).
@@ -314,36 +314,51 @@ def parse_opsin_cli_diagnostics(stderr: str) -> list[str]:
 # --- ring form of free monosaccharides --------------------------------------
 
 # A name states a ring form or an anomer: pyranose, furanose, aldehydo-/keto-,
-# alpha-/beta-, systematic open-chain names (hex-2-ulose, heptose), Glcp/Glcf.
+# open-chain, alpha-/beta- (also α/β and the informal a-/b- before D-/L-), and the
+# abbreviations Glcp, Galf, GlcpNAc. A bare configurational stem (D-erythro-pentose,
+# D-arabino-hex-2-ulose, hexose) does not state the form.
+_SUGAR_ABBREVIATION = (
+    r"(?:Glc|Gal|Man|Fru|Rib|Ara|Xyl|Lyx|All|Alt|Gul|Ido|Tal|Fuc|Rha|Qui|Tag|Sor|Psi|dRib)"
+)
 _RING_FORM_STATED = regex.compile(
-    r"pyranos|furanos|septanos|aldehydo|keto-|open[- ]?chain|acyclic"
-    r"|(?<![A-Za-z])(?:alpha|beta|α|β)[-\s]"
-    r"|(?:tet|pent|hex|hept)(?:-\d+-ul)?ose"
-    r"|\b[A-Z][a-z]{2}[pf]\b",
-    regex.IGNORECASE,
+    r"(?i:pyranos|furanos|septanos|aldehydo|keto-|open[- ]?chain|acyclic)"
+    r"|(?i:(?<![A-Za-z])(?:alpha|beta|α|β)[-\s])"
+    r"|(?<![A-Za-z0-9])[ab]-(?=[DL]-)"
+    rf"|\b{_SUGAR_ABBREVIATION}[pf](?:N|NAc|A)?\b"
 )
 
 
 def name_states_ring_form(name: Optional[str]) -> bool:
     """True if a name states a ring form or an anomer (``D-glucopyranose``,
-    ``alpha-D-glucose``, ``aldehydo-D-glucose``, ``D-arabino-hex-2-ulose``)."""
+    ``alpha-D-glucose``, ``aldehydo-D-glucose``, ``Glcp``)."""
     return bool(name) and bool(_RING_FORM_STATED.search(name))
 
 
-_CARBONYL = Chem.MolFromSmarts("[CX3;!R]=O")
+# aldehyde or ketone outside a ring; not the C=O of an acid, ester or amide
+_CARBONYL = Chem.MolFromSmarts("[CX3;!R;!$(C(=O)[#8,#7])]=O")
+# C=O of an exocyclic carboxylic acid (uronic acids)
+_CARBOXYL_CO = Chem.MolFromSmarts("[CX3;!R;$(C[OX2H1])]=O")
+_ACETAMIDO = Chem.MolFromSmarts("[NX3;H1;!R]C(=O)[CH3]")
 
 
 def sugar_ring_form(SMILES: Optional[str]) -> Optional[dict]:
     """Classify a free monosaccharide as open chain, pyranose or furanose.
 
-    A free monosaccharide here is a molecule of only C, H and O with 4 to 7 carbons
-    (so no disaccharides), nearly all of them bearing oxygen (at most two deoxy
-    positions), at least three hydroxyl groups, and either
+    A free monosaccharide here is a molecule of C, H, O and, for amino sugars, N,
+    with 4 to 7 backbone carbons (so no disaccharides; the carbons of an N-acetyl
+    group are not counted), nearly all of them bearing oxygen or nitrogen (at most
+    two deoxy positions), at least three alcohol groups, and either
 
-    - one carbonyl group and a hydroxyl group that could close a five- or
+    - one aldehyde or ketone group and an alcohol group that could close a five- or
       six-membered ring (open chain), or
     - one ring of five or six atoms with one oxygen, whose anomeric carbon carries
       a hydroxyl group (hemiacetal; a glycoside or a lactone does not qualify).
+
+    Nitrogen is accepted only as an amino (NH2) or acetamido group on a backbone
+    carbon other than the anomeric one (glucosamine, N-acetylglucosamine). A
+    carboxylic acid group is accepted (uronic acids), but neither its C=O counts as
+    the carbonyl nor its OH as an alcohol group, so aldonic acids such as gluconic
+    acid do not qualify.
 
     Returns:
         ``{"form": "open-chain" | "pyranose" | "furanose", "anomer_assigned":
@@ -353,21 +368,52 @@ def sugar_ring_form(SMILES: Optional[str]) -> Optional[dict]:
     mol = Chem.MolFromSmiles(SMILES, sanitize=True) if SMILES else None
     if mol is None or len(Chem.GetMolFrags(mol)) != 1:
         return None
-    symbols = {atom.GetSymbol() for atom in mol.GetAtoms()}
-    if not symbols <= {"C", "H", "O"}:
+    if not {atom.GetSymbol() for atom in mol.GetAtoms()} <= {"C", "H", "O", "N"}:
         return None
-    carbons = [a for a in mol.GetAtoms() if a.GetSymbol() == "C"]
-    if not 4 <= len(carbons) <= 7:
-        return None
-    with_oxygen = sum(
-        1 for a in carbons if any(n.GetSymbol() == "O" for n in a.GetNeighbors())
-    )
-    hydroxyls = [
-        a for a in mol.GetAtoms()
-        if a.GetSymbol() == "O" and a.GetTotalNumHs() == 1 and a.GetDegree() == 1
+
+    # N-acetyl groups: their carbons and their C=O are not part of the sugar
+    acetyl_carbons, acetyl_bonds, acetamido_nitrogens = set(), set(), set()
+    for n, c, o, methyl in mol.GetSubstructMatches(_ACETAMIDO):
+        acetamido_nitrogens.add(n)
+        acetyl_carbons.update((c, methyl))
+        acetyl_bonds.add(mol.GetBondBetweenAtoms(c, o).GetIdx())
+
+    backbone = [
+        a for a in mol.GetAtoms() if a.GetSymbol() == "C" and a.GetIdx() not in acetyl_carbons
     ]
-    if with_oxygen < len(carbons) - 2 or len(hydroxyls) < 3:
+    backbone_idx = {a.GetIdx() for a in backbone}
+    if not 4 <= len(backbone) <= 7:
         return None
+
+    amino_carbons = set()
+    for atom in mol.GetAtoms():
+        if atom.GetSymbol() != "N":
+            continue
+        is_amino = atom.GetDegree() == 1 and atom.GetTotalNumHs() == 2
+        if not (is_amino or atom.GetIdx() in acetamido_nitrogens):
+            return None
+        carriers = [n.GetIdx() for n in atom.GetNeighbors() if n.GetIdx() in backbone_idx]
+        if len(carriers) != 1:
+            return None
+        amino_carbons.add(carriers[0])
+
+    with_heteroatom = sum(
+        1 for a in backbone
+        if any(n.GetSymbol() in ("O", "N") for n in a.GetNeighbors())
+    )
+    # alcohol groups only: a carboxylic OH can close a lactone, not a hemiacetal
+    hydroxyls = {
+        a.GetIdx() for a in mol.GetAtoms()
+        if a.GetSymbol() == "O" and a.GetTotalNumHs() == 1 and a.GetDegree() == 1
+        and not any(
+            b.GetBondType() == Chem.BondType.DOUBLE
+            and b.GetOtherAtom(a.GetNeighbors()[0]).GetSymbol() == "O"
+            for b in a.GetNeighbors()[0].GetBonds()
+        )
+    }
+    if with_heteroatom < len(backbone) - 2 or len(hydroxyls) < 3:
+        return None
+
     rings = mol.GetRingInfo().AtomRings()
     if not rings:
         carbonyls = mol.GetSubstructMatches(_CARBONYL)
@@ -375,7 +421,7 @@ def sugar_ring_form(SMILES: Optional[str]) -> Optional[dict]:
             return None
         carbonyl_carbon = carbonyls[0][0]
         distances = Chem.GetDistanceMatrix(mol)
-        if not any(distances[carbonyl_carbon][o.GetIdx()] in (4, 5) for o in hydroxyls):
+        if not any(distances[carbonyl_carbon][o] in (4, 5) for o in hydroxyls):
             return None
         return {"form": "open-chain", "anomer_assigned": None}
     if len(rings) != 1 or len(rings[0]) not in (5, 6):
@@ -388,11 +434,18 @@ def sugar_ring_form(SMILES: Optional[str]) -> Optional[dict]:
         i for i in ring
         if mol.GetAtomWithIdx(i).GetSymbol() == "C"
         and any(n.GetIdx() in ring_oxygens for n in mol.GetAtomWithIdx(i).GetNeighbors())
-        and any(n.GetIdx() in {h.GetIdx() for h in hydroxyls}
-                for n in mol.GetAtomWithIdx(i).GetNeighbors())
+        and any(n.GetIdx() in hydroxyls for n in mol.GetAtomWithIdx(i).GetNeighbors())
     ]
-    if len(anomeric) != 1 or any(
-        b.GetBondType() == Chem.BondType.DOUBLE for b in mol.GetBonds()
+    if len(anomeric) != 1 or anomeric[0] in amino_carbons:
+        return None
+    # no double bond except the C=O of an N-acetyl group or of an exocyclic
+    # carboxylic acid; this excludes lactones and enols
+    allowed = set(acetyl_bonds)
+    for c, o in mol.GetSubstructMatches(_CARBOXYL_CO):
+        allowed.add(mol.GetBondBetweenAtoms(c, o).GetIdx())
+    if any(
+        b.GetBondType() == Chem.BondType.DOUBLE and b.GetIdx() not in allowed
+        for b in mol.GetBonds()
     ):
         return None
     centres = {
