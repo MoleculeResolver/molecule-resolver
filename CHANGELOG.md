@@ -5,6 +5,23 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.2] - 2026-12-23
+
+Development dependencies only; the package itself is unchanged.
+
+### Changed
+
+- The documentation tools (Sphinx >=9.2, sphinx-autoapi >=3.9, sphinx-autobuild) are only
+  installed on Python >=3.13, which Sphinx 9.2 needs. The package still supports
+  Python >=3.11.
+- `regex` in `poetry.lock` is updated from 2023.12.25 to 2026.12.23, which has a wheel for
+  Python 3.13, so `poetry install` no longer needs a compiler on Windows.
+
+### Security
+
+- `docutils` in `poetry.lock` is updated from 0.21.2 to 0.23.2, which fixes CVE-2026-144963
+  and CVE-2026-144966.
+
 ## [1.2.1] - 2026-12-22
 
 ### Fixed
@@ -492,7 +509,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.1] - 2024-10-25
 
-[Unreleased]: https://github.com/MoleculeResolver/molecule-resolver/compare/1.2.1...HEAD
+[Unreleased]: https://github.com/MoleculeResolver/molecule-resolver/compare/1.2.2...HEAD
+[1.2.2]: https://github.com/MoleculeResolver/molecule-resolver/compare/1.2.1...1.2.2
 [1.2.1]: https://github.com/MoleculeResolver/molecule-resolver/compare/1.2.0...1.2.1
 [1.2.0]: https://github.com/MoleculeResolver/molecule-resolver/compare/1.1.0...1.2.0
 [1.1.0]: https://github.com/MoleculeResolver/molecule-resolver/compare/1.0.0...1.1.0
