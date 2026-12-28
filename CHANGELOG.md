@@ -5,7 +5,7 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.2.2] - 2026-12-28
 
 ### Fixed
 
@@ -15,10 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   found now has `number_of_crosschecks == 0`, also in `find_single_molecule`.
 - `search_strategy="all_matches"`: one service matching several identifiers no longer
   satisfies `minimum_number_of_crosschecks` on its own.
+- `search_strategy="all_matches"` retains a supplied structure when no service finds it
+  or only one service finds a conflicting structure.
+- CI skips the live CompTox check when its dashboard is unavailable from the runner.
 
-## [1.2.2] - 2026-12-23
-
-Development dependencies only; the package itself is unchanged.
+Also updates documentation development dependencies.
 
 ### Changed
 

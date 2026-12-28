@@ -288,6 +288,23 @@ def test_all_matches_counts_a_service_once(mr):
     assert crosscheck(mr, ["pubchem", "srs"], search_strategy="all_matches").number_of_crosschecks == 1
 
 
+def test_all_matches_keeps_given_structure_without_service_agreement(mr):
+    register(mr, "srs", {})
+    register(mr, "pubchem", {})
+    services = ["srs", "pubchem"]
+    result = crosscheck(mr, services, search_strategy="all_matches", include_evidence=True)
+    assert (result.best_molecule.SMILES, result.best_molecule.number_of_crosschecks) == ("CCO", 0)
+    assert result.ranked_candidates[0].service_agreement_count == 0
+    assert crosscheck(mr, services, 2, search_strategy="all_matches") is None
+
+    register(mr, "pubchem", {"ethanol": [("CCC", "propane")]})
+    result = crosscheck(mr, services, search_strategy="all_matches")
+    assert (result.SMILES, result.number_of_crosschecks) == ("CCO", 0)
+    register(mr, "nist", {"ethanol": [("CCC", "propane")]})
+    result = crosscheck(mr, services + ["nist"], 2, search_strategy="all_matches")
+    assert (result.SMILES, result.number_of_crosschecks) == ("CCC", 2)
+
+
 # --- cache ------------------------------------------------------------------
 
 

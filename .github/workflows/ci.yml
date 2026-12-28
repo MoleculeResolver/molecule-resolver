@@ -67,11 +67,28 @@ jobs:
         WHL_NAME=$(ls molecule_resolver-*.whl)
         pip install ${WHL_NAME} pytest pytest-mock
 
+    - name: Check CompTox dashboard availability
+      id: comptox
+      shell: bash
+      run: |
+        offline=0
+        for url in \
+          https://comptox.epa.gov/dashboard-api/ccdapp1/search/chemical/equal/ethanol \
+          https://comptox.epa.gov/dashboard/chemical/details/DTXSID9020584; do
+          status=$(curl --silent --show-error --location --connect-timeout 10 --max-time 25 --output /dev/null --write-out '%{http_code}' "$url") || status=000
+          echo "CompTox probe $url: HTTP $status"
+          if [[ "$status" == 000 || "$status" == 403 || "$status" == 429 || "$status" =~ ^5 ]]; then
+            offline=1
+          fi
+        done
+        echo "offline=$offline" >> "$GITHUB_OUTPUT"
+
     - name: Run tests
       shell: bash
       env:
         CHEMEO_API_KEY: ${{ secrets.CHEMEO_API_KEY }}
         CAS_REGISTRY_API_KEY: ${{ secrets.CAS_REGISTRY_API_KEY }}
+        COMPTOX_DASHBOARD_OFFLINE: ${{ steps.comptox.outputs.offline }}
       run: pytest
 
   # Tag and release the package

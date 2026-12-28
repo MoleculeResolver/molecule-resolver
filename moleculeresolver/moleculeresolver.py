@@ -1551,6 +1551,17 @@ class MoleculeResolver(
                             candidate["identifier_used"],
                         )
                     )
+            # Keep the supplied structure as a fallback even when all services
+            # miss or just one service returns a conflicting structure.
+            _, _, synonyms, cas, given_smiles = self._check_and_flatten_identifiers_and_modes(
+                identifiers, modes
+            )
+            if given_smiles is not None and self.check_SMILES(
+                given_smiles, required_formula, required_charge, required_structure_type
+            ):
+                molecules.append(
+                    Molecule(given_smiles, list(synonyms), list(cas), "given SMILES", "smiles", None, 0, None)
+                )
         else:
             for service in services_to_use:
                 molecule = self.find_single_molecule(
@@ -1622,7 +1633,7 @@ class MoleculeResolver(
         if names_claiming_label:
             labelled = {
                 smiles: group
-                for smiles, group in grouped_molecules.items()
+                for smiles, group in selectable_groups.items()
                 if self._carries_claimed_label(names_claiming_label, smiles)
             }
             labelled = self._prefer_registry_labels(

@@ -247,6 +247,8 @@ class TestServices:
 )
 def test_service_online(service, method_name, kwargs):
     """Check that each service is reachable and still finds a well-known compound."""
+    if service == "comptox" and os.environ.get("COMPTOX_DASHBOARD_OFFLINE") == "1":
+        pytest.skip("CompTox dashboard is unavailable from the CI runner")
     if service in API_KEYS and API_KEYS[service] is None:
         pytest.skip(f"No API key for {service}")
     with MoleculeResolver(
