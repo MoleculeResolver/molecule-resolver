@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `find_single_molecule_crosschecked` no longer counts services that found nothing. Each of
+  them handed back the given SMILES (or the shared PubChem ion search) as its own answer, so
+  two misses could satisfy `minimum_number_of_crosschecks=2`. A structure that no service
+  found now has `number_of_crosschecks == 0`, also in `find_single_molecule`.
+- `search_strategy="all_matches"`: one service matching several identifiers no longer
+  satisfies `minimum_number_of_crosschecks` on its own.
+
 ## [1.2.2] - 2026-12-23
 
 Development dependencies only; the package itself is unchanged.

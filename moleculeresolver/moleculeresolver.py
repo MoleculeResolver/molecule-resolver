@@ -1081,6 +1081,8 @@ class MoleculeResolver(
         mode_used = None
         identifier_used = None
         current_service = None
+        # 0 if no service found the structure, see the two fallbacks below
+        number_of_crosschecks = 1
         exhaustive_candidates = []
         names_claiming_label = self._names_claiming_label(
             flattened_identifiers, flattened_modes
@@ -1243,6 +1245,7 @@ class MoleculeResolver(
                         required_structure_type,
                     ):
                         SMILES = given_SMILES
+                        number_of_crosschecks = 0
                         additional_information = "given SMILES"
                         mode_used = "smiles"
                         if synonyms is None or len(synonyms) == 0:
@@ -1268,6 +1271,7 @@ class MoleculeResolver(
                                     SMILES = molecules[0][
                                         0
                                     ].SMILES  # get most likely candidate
+                                    number_of_crosschecks = 0
                                     break
 
             if interactive and SMILES is None:
@@ -1332,7 +1336,7 @@ class MoleculeResolver(
             additional_information,
             mode_used,
             current_service,
-            1,
+            number_of_crosschecks,
             identifier_used,
         )
         molecule.name_flags = self._audit_names(
@@ -1363,6 +1367,8 @@ class MoleculeResolver(
         """Create base evidence objects with service and identifier concordance."""
         evidence = []
         for smiles, molecules in grouped_molecules.items():
+            # fallbacks are kept in the group, but no service supports them
+            molecules = [m for m in molecules if m.number_of_crosschecks != 0]
             service_names = sorted(
                 {molecule.service for molecule in molecules if molecule.service}
             )
@@ -1443,6 +1449,7 @@ class MoleculeResolver(
             services_to_use (Optional[list[str]]): List of services to use. If None, all available services are used.
             search_iupac_name (Optional[bool]): Whether to search for IUPAC names. Defaults to False.
             minimum_number_of_crosschecks (Optional[int]): Minimum number of services that must agree. Defaults to 1.
+            With 1, a given structure that no service found is still returned, with number_of_crosschecks 0.
             try_to_choose_best_structure (Optional[bool]): Whether to attempt to select the best structure. Defaults to True.
             ignore_exceptions (Optional[bool]): Whether to ignore exceptions during search. Defaults to False.
             search_strategy (str): Search strategy. "first_hit" keeps legacy behavior;
@@ -1568,7 +1575,13 @@ class MoleculeResolver(
         if not filtered_molecules:
             return None
 
-        grouped_molecules = self.group_molecules_by_structure(filtered_molecules, False)
+        # a service that finds nothing hands back the given structure, or the result of
+        # the shared ion search; that is not an answer of the service, so not a crosscheck
+        fallbacks = [m for m in filtered_molecules if m.number_of_crosschecks == 0]
+        found = [m for m in filtered_molecules if m.number_of_crosschecks != 0]
+        grouped_molecules = (
+            self.group_molecules_by_structure(found, False) if found else {}
+        )
 
         (
             names_identifiers,
@@ -1578,9 +1591,6 @@ class MoleculeResolver(
             _,
         ) = self._check_and_flatten_identifiers_and_modes(identifiers, modes)
         names_claiming_label = self._names_claiming_label(names_identifiers, names_modes)
-        # all groups stay in the evidence; the choice is made among the groups
-        # carrying the label the name claims, if any does
-        selectable_groups = grouped_molecules
 
         if search_strategy == "all_matches":
             # one vote per service and structure, so the group size is the
@@ -1589,6 +1599,25 @@ class MoleculeResolver(
                 smiles: self._collapse_molecules_by_service(group)
                 for smiles, group in grouped_molecules.items()
             }
+
+        # all groups stay in the evidence; the choice is made among the groups
+        # carrying the label the name claims, if any does
+        selectable_groups = grouped_molecules
+
+        if fallbacks:
+            fallback = fallbacks[0]
+            agreement = max((len(group) for group in grouped_molecules.values()), default=0)
+            is_given = fallback.additional_information == "given SMILES"
+            if agreement == 0 or (is_given and agreement == 1):
+                # a single service does not overrule the structure given by the user
+                selectable_groups = {
+                    smiles: group
+                    for smiles, group in grouped_molecules.items()
+                    if self.are_SMILES_equal(smiles, fallback.SMILES)
+                }
+                if not selectable_groups:
+                    selectable_groups = {fallback.SMILES: [fallback]}
+                    grouped_molecules = {**grouped_molecules, **selectable_groups}
 
         if names_claiming_label:
             labelled = {

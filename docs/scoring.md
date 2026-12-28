@@ -8,6 +8,13 @@ structure candidates whenever `try_to_choose_best_structure=True` (the default).
 When a name claims an isotopic label, only the structure groups carrying that label
 are considered, if any group does. See `name_diagnostics.md`.
 
+## What counts as a crosscheck
+
+Only a service that found the structure counts, once per service. If a service finds
+nothing, the structure you gave (or the shared PubChem ion search) is not counted as its
+answer. A structure you gave is kept unless at least two services agree on another one;
+if no service found it, the result has `number_of_crosschecks == 0`.
+
 ## Resolution Modes
 
 - `"consensus"` (default): keep the structure groups with the most crosschecks and
