@@ -220,6 +220,74 @@ def test_services_listed_twice_are_rejected(mr):
         )
 
 
+def crosscheck(mr, services, minimum=1, **kwargs):
+    return mr.find_single_molecule_crosschecked(
+        ["ethanol", "CCO"], ["name", "smiles"], services_to_use=services,
+        minimum_number_of_crosschecks=minimum, **kwargs
+    )
+
+
+@pytest.mark.parametrize("strategy", ["first_hit", "exhaustive"])
+def test_services_without_a_hit_do_not_agree(mr, strategy):
+    register(mr, "pubchem", {})
+    register(mr, "srs", {})
+    services = ["pubchem", "srs"]
+    assert crosscheck(mr, services, 2, search_strategy=strategy) is None
+
+    result = crosscheck(mr, services, search_strategy=strategy, include_evidence=True)
+    assert (result.best_molecule.SMILES, result.best_molecule.number_of_crosschecks) == ("CCO", 0)
+    assert result.ranked_candidates[0].service_agreement_count == 0
+
+
+@pytest.mark.parametrize("strategy", ["first_hit", "exhaustive"])
+def test_only_services_with_a_hit_are_crosschecks(mr, strategy):
+    register(mr, "pubchem", {"CCO": [("CCO", "ethanol")]})
+    register(mr, "srs", {})
+    services = ["srs", "pubchem"]
+    assert crosscheck(mr, services, 2, search_strategy=strategy) is None
+
+    molecule = crosscheck(mr, services, search_strategy=strategy)
+    assert (molecule.service, molecule.number_of_crosschecks) == ("pubchem", 1)
+
+
+def test_given_structure_is_overruled_by_two_services_only(mr):
+    register(mr, "srs", {})
+    register(mr, "pubchem", {"ethanol": [("CCC", "propane")]})
+    register(mr, "nist", {"ethanol": [("CCC", "propane")]})
+
+    one = crosscheck(mr, ["srs", "pubchem"], include_evidence=True)
+    assert (one.best_molecule.SMILES, one.best_molecule.number_of_crosschecks) == ("CCO", 0)
+    assert set(one.grouped_by_structure) == {"CCO", "CCC"}
+
+    two = crosscheck(mr, ["srs", "pubchem", "nist"], 2)
+    assert (two.SMILES, two.number_of_crosschecks) == ("CCC", 2)
+
+
+def test_shared_ion_search_is_not_a_crosscheck(mr, monkeypatch):
+    monkeypatch.setattr(
+        mr, "get_molecule_for_ion_from_partial_pubchem_search",
+        lambda *args: [(Molecule("[Na+]", service="pubchem"), 1)],
+    )
+    register(mr, "pubchem", {})
+    register(mr, "srs", {})
+
+    def search(minimum):
+        return mr.find_single_molecule_crosschecked(
+            ["sodium"], ["name"], required_charge=1, services_to_use=["pubchem", "srs"],
+            minimum_number_of_crosschecks=minimum,
+        )
+
+    assert search(2) is None
+    assert (search(1).SMILES, search(1).number_of_crosschecks) == ("[Na+]", 0)
+
+
+def test_all_matches_counts_a_service_once(mr):
+    register(mr, "pubchem", {"ethanol": [("CCO", "ethanol")], "CCO": [("CCO", "ethanol")]})
+    register(mr, "srs", {})
+    assert crosscheck(mr, ["pubchem", "srs"], 2, search_strategy="all_matches") is None
+    assert crosscheck(mr, ["pubchem", "srs"], search_strategy="all_matches").number_of_crosschecks == 1
+
+
 # --- cache ------------------------------------------------------------------
 
 
