@@ -235,7 +235,8 @@ class TestServices:
     [
         ("opsin", "get_molecule_from_OPSIN", {}),
         ("pubchem", "get_molecule_from_pubchem", {"mode": "name"}),
-        ("comptox", "get_molecule_from_CompTox", {"mode": "name"}),
+        # Temporarily disabled: CompTox intermittently times out in CI.
+        # ("comptox", "get_molecule_from_CompTox", {"mode": "name"}),
         ("chemeo", "get_molecule_from_Chemeo", {"mode": "name"}),
         ("cas_registry", "get_molecule_from_CAS_registry", {"mode": "name"}),
         ("chebi", "get_molecule_from_ChEBI", {"mode": "name"}),
