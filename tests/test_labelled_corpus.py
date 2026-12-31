@@ -46,7 +46,9 @@ def resolver():
 @pytest.mark.parametrize("row", _rows(), ids=lambda row: row["Compound_Name"])
 def test_label_is_kept_or_flagged(resolver, row):
     name = row["Compound_Name"]
-    molecule = resolver.find_single_molecule([name], ["name"])
+    # Temporarily exclude CompTox: its live dashboard intermittently times out in CI.
+    services = sorted(s for s in resolver.supported_modes_by_services if s != "comptox")
+    molecule = resolver.find_single_molecule([name], ["name"], services_to_use=services)
     if molecule is None:
         return
     if row["Expected_Label"]:
